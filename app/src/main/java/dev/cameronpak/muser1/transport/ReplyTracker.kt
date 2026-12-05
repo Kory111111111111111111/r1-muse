@@ -1,0 +1,249 @@
+/* Copyright (c) Meta Platforms, Inc. and affiliates. Licensed under Apache-2.0. */
+package dev.cameronpak.muser1.transport
+
+import org.json.JSONObject
+
+/** Bind subscription events to the acknowledged user turn, including replies that precede its ack. */
+internal class ReplyTracker(
+    private val onUserTranscript: (String) -> Unit = {},
+    private val onReply: (String, String, Boolean) -> Unit,
+) {
+    /**
+     * Local addition: a finished Muse message that is not a reply to this gadget's own turn:
+     * something Muse sent on its own, or its answer to a message typed on the phone or the web.
+     * `unprompted` is true when it answers nothing at all.
+     */
+    var onOutside: (id: String, text: String, unprompted: Boolean) -> Unit = { _, _, _ -> }
+    var log: (String) -> Unit = {}
+    /** Local addition: pictures Muse puts in the chat (a `delta.presentation` of kind `image_options`): file paths on the Muse's machine. */
+    var onImages: (id: String, paths: List<String>) -> Unit = { _, _ -> }
+    private val imagesSeen = mutableSetOf<String>()
+    /** Local addition: Muse's own activity ("working", "online"), so the gadget can show it at work. */
+    var onActivity: (String) -> Unit = {}
+    /**
+     * Local addition: Muse's tap-to-answer choices, as in the SDK's reply option selection
+     * (esp32/docs/reply-option-selection.md): a `kind: "option"` widget on an assistant message.
+     */
+    var onOptions: (messageId: String, widgetId: String, labels: List<String>) -> Unit = { _, _, _ -> }
+    private val optionsSeen = mutableSetOf<String>()
+    private fun node(value: Any?): JSONObject? = when (value) {
+        is JSONObject -> value
+        is String -> runCatching { JSONObject(value) }.getOrNull() // data and state can arrive JSON-encoded
+        else -> null
+    }
+    private fun options(payload: JSONObject, messageId: String) {
+        val widgets = payload.optJSONArray("widgets") ?: return
+        for (index in widgets.length() - 1 downTo 0) { // one question is kept: the message's last option widget
+            val widget = widgets.optJSONObject(index) ?: continue
+            if (widget.optString("kind") != "option") continue
+            val widgetId = widget.optString("widget_id").ifBlank { widget.optString("id") }
+            val data = node(widget.opt("data")) ?: continue
+            val list = data.optJSONArray("options") ?: continue
+            if ((data.optJSONArray("option_actions")?.length() ?: 0) > 0) continue // link buttons need the Muse app
+            val labels = (0 until list.length()).mapNotNull { (list.opt(it) as? String)?.takeIf { label -> label.isNotBlank() } }
+            if (widgetId.isBlank() || labels.isEmpty() || labels.size > 8 || labels.size != list.length() || labels.toSet().size != labels.size) continue
+            val state = node(widget.opt("state"))
+            val chosen = (node(state?.opt("data")) ?: state)?.optString("selectedText").orEmpty()
+            if (chosen.isNotBlank() || !optionsSeen.add("$messageId/$widgetId")) return
+            onOptions(messageId, widgetId, labels)
+            return
+        }
+    }
+    /**
+     * Local addition: the rest of what the web chat shows. "status": what Muse is doing right now (text);
+     * "browser": a browser task (id, title, state, domain, url, shot); "card": a result card such as a
+     * hotel list (id, text).
+     */
+    var onExtra: (kind: String, data: JSONObject) -> Unit = { _, _ -> }
+    private val cardsSeen = mutableSetOf<String>()
+    private fun clean(text: String?) = text.orEmpty().replace(Regex("[\u2066-\u2069]"), "").let { if (it == "null") "" else it }.trim()
+    /** Test aid: show a stored message's cards again. */
+    fun replayCards(payload: JSONObject, suffix: String) = cards(payload, suffix)
+    private fun cards(payload: JSONObject, suffix: String = "") {
+        val widgets = payload.optJSONArray("widgets") ?: return
+        for (index in 0 until widgets.length()) {
+            val widget = widgets.optJSONObject(index) ?: continue
+            val kind = widget.optString("kind")
+            if (kind == "option") continue
+            val id = widget.optString("widget_id").ifBlank { widget.optString("id") }
+            if (id.isBlank() || !cardsSeen.add(id + suffix)) continue
+            val data = node(widget.opt("data"))
+            val hotels = data?.optJSONArray("hotels")
+            val text = if (kind == "hotel_results" && hotels != null && hotels.length() > 0) {
+                val trip = data.optJSONObject("trip")
+                val head = listOf(clean(data.optJSONObject("attribution")?.optString("title")), "Hotels in " + clean(data.optString("location"))).filter { it.isNotBlank() && it != "Hotels in" }.joinToString(" · ")
+                val dates = listOf(clean(trip?.optString("check_in")), clean(trip?.optString("check_out"))).filter { it.isNotBlank() }.joinToString(" to ")
+                val rows = (0 until hotels.length()).mapNotNull { hotels.optJSONObject(it) }.joinToString("\n\n") { h ->
+                    val price = h.optJSONObject("total_price")
+                    val amount = clean(price?.optString("amount")).let { a -> if (a.isBlank()) "" else (if (price?.optString("currency") == "USD") "$" else clean(price?.optString("currency")) + " ") + a + " total" }
+                    "**" + clean(h.optString("name")) + "**\n" + listOf(clean(h.optString("room_name")), amount).filter { it.isNotBlank() }.joinToString(" · ")
+                }
+                listOf(head, dates, rows).filter { it.isNotBlank() }.joinToString("\n") .replaceFirst("\n**", "\n\n**")
+            } else clean(widget.optString("fallback_text").ifBlank { data?.optString("fallback_text").orEmpty() })
+            // The same list as a drawn card: heading, dates, and a picture, name, room and price per hotel.
+            val rich = if (kind == "hotel_results" && hotels != null && hotels.length() > 0) JSONObject()
+                .put("source", clean(data.optJSONObject("attribution")?.optString("title")))
+                .put("title", "Hotels in " + clean(data.optString("location")))
+                .put("dates", listOf(clean(data.optJSONObject("trip")?.optString("check_in")), clean(data.optJSONObject("trip")?.optString("check_out"))).filter { it.isNotBlank() }.joinToString(" to "))
+                .put("rows", org.json.JSONArray().also { rows -> for (i in 0 until hotels.length()) { val h = hotels.optJSONObject(i) ?: continue
+                    val price = h.optJSONObject("total_price")
+                    rows.put(JSONObject().put("name", clean(h.optString("name"))).put("room", clean(h.optString("room_name")))
+                        .put("price", clean(price?.optString("amount")).let { a -> if (a.isBlank()) "" else (if (price?.optString("currency") == "USD") "$" else clean(price?.optString("currency")) + " ") + a + " total" })
+                        .put("image", clean(h.optJSONObject("image")?.optString("url")))) } }) else null
+            if (text.isNotBlank()) onExtra("card", JSONObject().put("id", id + suffix).put("text", text).also { if (rich != null) it.put("hotels", rich) })
+        }
+    }
+    private val outsideSeen = mutableSetOf<String>()
+    private fun outside(json: JSONObject) {
+        val event = json.optString("event")
+        val payload = json.optJSONObject("payload") ?: return
+        if (!(event == "delta.message_done" || (event == "message.assistant" && payload.opt("display_text_ready") != false))) return
+        val id = payload.optString("message_id").ifBlank { json.optString("message_id") }.ifBlank { payload.optString("id") }
+        if (id.isBlank() || id in finished || id in messageIds || !outsideSeen.add(id)) return
+        if (outsideSeen.size > 200) outsideSeen.clear()
+        val text = replyText(payload)
+        options(payload, id)
+        val parent = payload.optString("reply_to_message_id").ifBlank { payload.optString("parent_message_id") }
+        // Field names only, to learn what Muse sends; never the content.
+        log("outside message: event=$event unprompted=${parent.isBlank()} chars=${text.length} keys=" + payload.keys().asSequence().toList())
+        if (text.isNotBlank()) onOutside(id, text, parent.isBlank())
+    }
+    private var active = false
+    private var acked = false
+    var lastSeq = 0L
+        private set
+    var userMessageId: String? = null
+        private set
+    private val userIds = mutableSetOf<String>()
+    private val messageIds = mutableSetOf<String>()
+    private val finished = mutableSetOf<String>()
+    private val lengths = mutableMapOf<String, Int>()
+    private val pending = mutableListOf<JSONObject>()
+    private var userText: String? = null
+
+    fun begin() { active = true; acked = false; userMessageId = null; userText = null; userIds.clear(); messageIds.clear(); finished.clear(); lengths.clear(); pending.clear() }
+    fun cancel() { active = false; pending.clear() }
+    fun ack(text: String) {
+        val json = JSONObject(text)
+        val payload = json.optJSONObject("result") ?: json
+        userMessageId = payload.optString("message_id").takeIf { it.isNotBlank() }
+        listOf("message_id", "reply_to_message_id").map { payload.optString(it) }.filter { it.isNotBlank() }.forEach(userIds::add)
+        if (userIds.isEmpty()) throw ProtocolException("missing turn acknowledgement")
+        acked = true
+        pending.toList().forEach(::deliver); pending.clear()
+    }
+    fun event(text: String) {
+        if (text.isBlank()) return
+        val json = try { JSONObject(text) } catch (_: Exception) { throw ProtocolException("invalid subscription event") }
+        if (json.optString("type") != "event") return
+        val seq = json.optLong("seq", 0)
+        // message.user uses the stored chat sequence, which can precede live status/snapshot sequences.
+        // Bind it by the acknowledged ID and deduplicate its text instead of the subscription cursor.
+        // Local fix: message.assistant does the same. Muse's follow-up answer after a lookup ("one sec",
+        // then the result) arrives only as a stored message, and the cursor check used to drop it.
+        // Both are deduplicated by message ID below.
+        val stored = json.optString("event").let { it == "message.user" || it == "message.assistant" || it == "delta.presentation" }
+        if (seq > 0 && seq <= lastSeq && !stored) return
+        lastSeq = maxOf(seq, lastSeq)
+        if (json.optString("event") == "agent.status") json.optJSONObject("payload")?.optString("activity_code")?.takeIf { it.isNotBlank() }?.let(onActivity)
+        if (json.optString("event") == "agent.status") json.optJSONObject("payload")?.let { p ->
+            val doing = clean(p.optString("activity_detail")).ifBlank { clean(p.optString("activity_text")) }
+            onExtra("status", JSONObject().put("text", if (p.optString("activity_code") == "working") doing else ""))
+        }
+        if (json.optString("event") == "message.assistant" || json.optString("event") == "delta.message_done") json.optJSONObject("payload")?.let { cards(it) }
+        // Local diagnostic: the shape of each event (names, lengths, id tails), never its content.
+        json.optJSONObject("payload").let { p ->
+            log("ev " + json.optString("event") + " seq=$seq id=" + (p?.optString("message_id")?.ifBlank { p.optString("id") }?.takeLast(6) ?: "") +
+                " parent=" + (p?.optString("reply_to_message_id")?.ifBlank { p.optString("parent_message_id") }?.takeLast(6) ?: "") +
+                " text=" + (p?.optString("text")?.length ?: 0) + " keys=" + (p?.keys()?.asSequence()?.toList() ?: emptyList<String>()) +
+                " flags=" + listOf("display_text_ready", "status", "state", "phase", "is_final", "final", "done", "kind", "type", "stop_reason", "activity_code", "active_subagent_count", "task_id", "message_seq").mapNotNull { k -> p?.opt(k)?.takeIf { it !is JSONObject && it !is org.json.JSONArray }?.let { "$k=" + it.toString().take(40) } })
+        }
+        if (json.optString("event") == "delta.presentation") {
+            val p = json.optJSONObject("payload") ?: return
+            // kind image_options: data.images[].path; kind image: image_path (or data.path).
+            val data = node(p.opt("data")); val list = data?.optJSONArray("images")
+            val id = p.optString("id").ifBlank { p.optString("message_id") }
+            if (p.optString("kind") == "browser_task" && data != null) {
+                val site = data.optJSONObject("current_site") ?: data.optJSONObject("latest_tab")
+                onExtra("browser", JSONObject().put("id", id).put("title", clean(data.optString("activity_title")).ifBlank { clean(p.optString("display_text")) })
+                    .put("state", data.optString("display_state")).put("domain", clean(site?.optString("domain")))
+                    .put("url", clean(site?.optString("url"))).put("shot", clean(data.optJSONObject("latest_screenshot")?.optString("url"))))
+                return
+            }
+            val paths = ((0 until (list?.length() ?: 0)).mapNotNull { list?.optJSONObject(it)?.optString("path") } +
+                listOf(p.optString("image_path"), data?.optString("image_path").orEmpty(), data?.optString("path").orEmpty()))
+                .filter { it.isNotBlank() && it != "null" }.distinct()
+            if (id.isNotBlank() && paths.isNotEmpty() && imagesSeen.add(id)) onImages(id, paths)
+            return
+        }
+        if (!active) { outside(json); return }
+        if (!acked) {
+            if (pending.size >= 128) throw ProtocolException("too many early events")
+            pending.add(json)
+        } else deliver(json)
+    }
+    private fun deliver(json: JSONObject) {
+        val event = json.optString("event")
+        if (event !in setOf("message.user", "delta.message_start", "delta.text_append", "delta.message_done", "message.assistant")) return
+        val payload = json.optJSONObject("payload") ?: return
+        val id = payload.optString("message_id").ifBlank { json.optString("message_id") }.ifBlank { payload.optString("id") }
+        if (event == "message.user") {
+            if (id == userMessageId) transcriptionText(payload)?.let { text ->
+                if (text != userText) { userText = text; onUserTranscript(text) }
+            }
+            return
+        }
+        val parent = payload.optString("reply_to_message_id").ifBlank { payload.optString("parent_message_id") }
+        if (id.isBlank() || id in finished) return
+        if (id !in messageIds) {
+            if (parent.isNotBlank() && parent !in userIds && parent !in messageIds) { outside(json); return }
+            if (messageIds.size >= 16) throw ProtocolException("too many reply messages")
+            messageIds.add(id)
+        }
+        if (event == "delta.text_append") {
+            val text = payload.optString("text")
+            lengths[id] = lengths.getOrDefault(id, 0) + text.length
+            onReply(id, text, false)
+        }
+        if (event == "delta.message_done" || (event == "message.assistant" && payload.opt("display_text_ready") != false)) {
+            val text = replyText(payload)
+            options(payload, id)
+            if (text.isEmpty() && lengths.getOrDefault(id, 0) == 0) return
+            finished.add(id)
+            onReply(id, text, true)
+        }
+    }
+
+    private fun replyText(payload: JSONObject): String {
+        for (key in listOf("display_text", "content")) {
+            (payload.opt(key) as? String)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        // Current servers return structured transcript messages instead of legacy display_text.
+        val messages = payload.optJSONObject("transcript")?.optJSONArray("messages") ?: return ""
+        return (0 until messages.length()).mapNotNull { index ->
+            val message = messages.optJSONObject(index) ?: return@mapNotNull null
+            if (message.optString("role") != "assistant") return@mapNotNull null
+            val blocks = message.optJSONArray("content") ?: return@mapNotNull null
+            (0 until blocks.length()).mapNotNull { blockIndex ->
+                val block = blocks.optJSONObject(blockIndex) ?: return@mapNotNull null
+                if (block.optString("type") == "text") block.opt("text") as? String else null
+            }.joinToString("")
+        }.filter { it.isNotEmpty() }.joinToString("\n\n")
+    }
+}
+
+/** The ESP32 history path exposes WAV transcription only on the exact acknowledged user message. */
+internal fun userTranscript(history: JSONObject, messageId: String): String? {
+    if (messageId.isBlank() || !history.optBoolean("ok")) return null
+    val events = history.optJSONObject("result")?.optJSONArray("chat_events") ?: return null
+    for (index in 0 until events.length()) {
+        val event = events.optJSONObject(index) ?: continue
+        if (event.optString("event_name") != "message.user" || event.optString("message_id") != messageId) continue
+        transcriptionText(event)?.let { return it }
+    }
+    return null
+}
+
+private fun transcriptionText(payload: JSONObject): String? =
+    (payload.opt("display_text") as? String)?.substringBefore("\n[file:")?.trim()
+        ?.takeIf { it.isNotBlank() && it != "[Voice note]" }
