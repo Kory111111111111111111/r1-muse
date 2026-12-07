@@ -1,0 +1,52 @@
+{
+  "version": "V2.0",
+  "date": "2026-10-07",
+  "normal_apk_build": "passed",
+  "offline_demo_apk_build": "passed",
+  "android_test_apk_build": "passed",
+  "jvm_tests": 116,
+  "jvm_failures": 0,
+  "lint": {
+    "status": "failed",
+    "errors": 15,
+    "warnings": 46,
+    "error_categories": {
+      "MissingPermission": 13,
+      "SuspiciousIndentation": 2
+    }
+  },
+  "screenshots": {
+    "status": "captured and visually reviewed",
+    "device": "Disposable Android 16 emulator, not physical Rabbit r1",
+    "resolution": "480x640",
+    "density": 200,
+    "package": "dev.cameronpak.muser1.demo",
+    "data": "fictional offline fixtures, simulated pet ages and needs",
+    "internet_microphone_camera_location_permissions": false,
+    "individual_screens": 30,
+    "overview_sheets": 4
+  },
+  "normal_public_apk_installed_over_private_app": false,
+  "live_muse_turns_or_elevenlabs_requests_during_publication": false,
+  "physical_r1_connection_restored": "not tested or claimed",
+  "navigation": "not included",
+  "security_review": "Candidate text files scanned for Google/GitHub/OpenAI keys, JWTs, private keys and personal local paths; no matches. Targeted check, not a complete security guarantee.",
+  "pet_lifecycle_instrumentation": {
+    "status": "passed",
+    "environment": "disposable unpaired Android 16 emulator",
+    "result": "PASS and INSTRUMENTATION_CODE -1",
+    "scope": [
+      "legacy migration and state persistence",
+      "toolbar order",
+      "hidden egg progress and moving frames",
+      "simulated incubation and hatching",
+      "six-food menu and three mini-games",
+      "five life stages",
+      "medicine and neglect/death",
+      "agent controls remain available after death",
+      "new-egg archival"
+    ],
+    "time": "simulated; not a real multi-day observation",
+    "microphone_or_live_muse_turns": false
+  }
+}
