@@ -10,8 +10,6 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.Typeface
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.PI
@@ -25,11 +23,12 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Local addition: the Charm's games, as seen in owners' reviews: a carousel of four (fidget spinner, tennis,
- * pinball, marble maze), each with a title card, a name in spaced capitals and page dots; a tap starts it.
+ * Local addition: the Charm's games, as seen in owners' reviews: a carousel of eight (fidget spinner, tennis,
+ * pinball, marble maze, breakout, etch-a-sketch, magic 8-ball, whack-a-mole), each with a title card,
+ * a name in spaced capitals and page dots; a tap starts it.
  * The Charm renders them in 3D; here they are drawn with light, shade and shadow to read the same way.
  */
-internal class Toys(context: Context, private val accent: Int) : View(context) {
+internal class Toys(context: Context, private var accent: Int) : View(context) {
     var onBack: () -> Unit = {}
     var onCamera: () -> Unit = {}
     var onSound: () -> Unit = {}
@@ -38,20 +37,20 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
     private var picture: Bitmap? = null
     fun setPicture(bitmap: Bitmap?) { picture = bitmap; invalidate() }
 
-    private val names = arrayOf("FIDGET SPINNER", "TENNIS", "PINBALL", "MARBLE MAZE")
+    private val names = arrayOf("FIDGET SPINNER", "TENNIS", "PINBALL", "MARBLE MAZE", "BREAKOUT", "ETCH-A-SKETCH", "MAGIC 8-BALL", "WHACK-A-MOLE")
     private var index = 0
     private var slide = 0f                 // carousel offset while a page change animates, in screen widths
     private var playing = false
     private var opened = 0L                // when the game was started, for the short loading veil
     private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; color = Color.WHITE }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; color = MuseTheme.ink }
     private val path = Path()
     private val box = RectF()
     private fun dp(v: Float) = v * resources.displayMetrics.density
     private val now get() = android.os.SystemClock.uptimeMillis()
     private var last = 0L
-    private val hsv = FloatArray(3).also { Color.colorToHSV(accent, it) }
-    private fun tone(s: Float, v: Float) = Color.HSVToColor(floatArrayOf(hsv[0], s, v))
+    fun setAccent(value: Int) { if (accent != value) { accent = value; invalidate() } }
+    private fun tone(s: Float, v: Float) = MuseTheme.tone(accent, s, v)
     init { defaultFocusHighlightEnabled = false }
 
     // ---------------------------------------------------------------- shared drawing
@@ -75,8 +74,8 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         p.alpha = 255; p.shader = LinearGradient(x - r, y - r, x + r, y + r, Color.WHITE, Color.rgb(120, 128, 146), Shader.TileMode.CLAMP)
         c.drawCircle(x, y, r, p); p.shader = null; p.style = Paint.Style.FILL
     }
-    private fun label(c: Canvas, words: String, y: Float, size: Float = 15f, color: Int = Color.WHITE) {
-        text.typeface = Typeface.MONOSPACE; text.letterSpacing = .16f; text.textSize = dp(size); text.color = color; text.isFakeBoldText = true
+    private fun label(c: Canvas, words: String, y: Float, size: Float = 15f, color: Int = MuseTheme.ink) {
+        text.typeface = MuseTheme.mono; text.letterSpacing = .16f; text.textSize = dp(size); text.color = color; text.isFakeBoldText = true
         c.drawText(words, width / 2f, y, text); text.letterSpacing = 0f; text.isFakeBoldText = false
     }
 
@@ -110,7 +109,7 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
     }
     private fun stepSpinner(dt: Float) {
         if (!grab) { angle += speed * dt; speed *= (1f - .32f * dt); if (abs(speed) < 4f) speed = 0f }
-        if (abs(angle - tick) > 120f) { tick = angle; if (abs(speed) > 200f) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+        if (abs(angle - tick) > 120f) { tick = angle; if (abs(speed) > 200f) MuseTheme.haptic(this, MuseTheme.Haptic.SELECT) }
     }
 
     // ---------------------------------------------------------------- tennis
@@ -125,7 +124,7 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
     private fun courtY(z: Float): Float { val far = scale(1f); return height * .30f + (height * .88f - height * .30f) * (scale(z) - far) / (1f - far) }
     private fun serve(toMe: Boolean) { bx = 0f; bz = if (toMe) .9f else .1f; by = .35f; vx = (Math.random().toFloat() - .5f) * .5f; vz = if (toMe) -.62f else .62f; vy = .5f; serveAt = now + 700 }
     private fun point(forMe: Boolean) {
-        performHapticFeedback(if (forMe) HapticFeedbackConstants.KEYBOARD_TAP else HapticFeedbackConstants.LONG_PRESS)
+        MuseTheme.haptic(this, if (forMe) MuseTheme.Haptic.TAP else MuseTheme.Haptic.WARN)
         if (forMe) mine++ else theirs++
         quip = if (forMe) listOf("Nice shot!", "Too good!", "You got me").random() else listOf("I got that one", "Mine!", "Try again").random(); quipUntil = now + 1500
         if ((mine >= 4 || theirs >= 4) && abs(mine - theirs) >= 2 || mine > 5 || theirs > 5) { if (mine > theirs) gamesMine++ else gamesTheirs++; mine = 0; theirs = 0 }
@@ -139,7 +138,7 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         if (abs(bx) > 1.05f) { vx = -vx; bx = bx.coerceIn(-1.05f, 1.05f) }
         foe += ((bx * .85f) - foe).coerceIn(-1.5f * dt, 1.5f * dt)
         if (vz < 0f && bz <= .06f) {
-            if (abs(bx - me) < .34f) { vz = .66f; vx = (bx - me) * 1.6f + (Math.random().toFloat() - .5f) * .3f; vy = .62f; bz = .06f; performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+            if (abs(bx - me) < .34f) { vz = .66f; vx = (bx - me) * 1.6f + (Math.random().toFloat() - .5f) * .3f; vy = .62f; bz = .06f; MuseTheme.haptic(this, MuseTheme.Haptic.SELECT) }
             else if (bz < -.08f) point(false)
         }
         if (vz > 0f && bz >= .94f) {
@@ -153,7 +152,7 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         val w = width * .11f * s; val h = width * .14f * s
         p.shader = null; p.alpha = 255; p.style = Paint.Style.STROKE; p.strokeWidth = w * .2f; p.color = if (mineOne) tone(.75f, 1f) else Color.rgb(226, 230, 240)
         c.drawLine(sx, sy + h, sx, sy + h * 1.9f, p); c.drawOval(sx - w, sy - h, sx + w, sy + h, p)
-        p.strokeWidth = w * .04f; p.color = Color.argb(150, 255, 255, 255)
+        p.strokeWidth = w * .04f; p.color = MuseTheme.alpha(MuseTheme.ink, 150)
         for (i in -2..2) { c.drawLine(sx + i * w * .32f, sy - h * .86f, sx + i * w * .32f, sy + h * .86f, p); c.drawLine(sx - w * .86f, sy + i * h * .32f, sx + w * .86f, sy + i * h * .32f, p) }
         p.style = Paint.Style.FILL
     }
@@ -179,7 +178,7 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         val y = ground - by * height * .42f * s - r
         p.alpha = 255; p.shader = RadialGradient(sx - r * .3f, y - r * .3f, r * 1.3f, Color.rgb(236, 255, 120), Color.rgb(120, 170, 20), Shader.TileMode.CLAMP); c.drawCircle(sx, y, r, p); p.shader = null
         racket(c, me, .03f, true)
-        text.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); text.textSize = dp(22f); text.color = Color.rgb(60, 66, 86)
+        text.typeface = MuseTheme.sans; text.textSize = dp(22f); text.color = Color.rgb(60, 66, 86)
         c.drawText(points[min(mine, 3)] + " - " + points[min(theirs, 3)], width / 2f, dp(52f), text)
         text.textSize = dp(12f); c.drawText("GAMES $gamesMine - $gamesTheirs", width / 2f, dp(72f), text)
         if (now < quipUntil) { text.textSize = dp(18f); text.color = Color.rgb(80, 88, 112); c.drawText(quip, width / 2f, height * .56f, text) }
@@ -210,7 +209,7 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         if (dot < 0f) { pvx -= 1.6f * dot * nx; pvy -= 1.6f * dot * ny }
         if (kick > 0f) { pvx += nx * kick * (.4f + t); pvy += ny * kick * (.4f + t) - kick * .5f }
     }
-    private fun launch() { if (inLane && !over) { pvy = -(2.5f + Math.random().toFloat() * .5f); pvx = 0f; performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } }
+    private fun launch() { if (inLane && !over) { pvy = -(2.5f + Math.random().toFloat() * .5f); pvx = 0f; MuseTheme.haptic(this, MuseTheme.Haptic.TAP) } }
     private fun newBall() { px = .93f; py = 1.2f; pvx = 0f; pvy = 0f; inLane = true }
     private fun stepPinball(frame: Float) {
         val wasL = leftA; val wasR = rightA
@@ -234,13 +233,13 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
                 if (d < reach && d > 0f) { val nx = (px - b[0]) / d; val ny = (py - b[1]) / d
                     px = b[0] + nx * reach; py = b[1] + ny * reach
                     val sp = max(1.1f, hypot(pvx, pvy) * 1.02f); pvx = nx * sp; pvy = ny * sp
-                    score += if (i == 0) 25 else 10; flash[i] = 1f; performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+                    score += if (i == 0) 25 else 10; flash[i] = 1f; MuseTheme.haptic(this, MuseTheme.Haptic.SELECT) }
             }
             hitSegment(.03f, .96f, .25f, 1.20f, 0f); hitSegment(.87f, 1.02f, .71f, 1.20f, 0f)      // the guides down to the flippers
             val l = flipper(true); hitSegment(l[0], l[1], l[2], l[3], if (leftA > wasL) 2.2f else 0f)
             val r = flipper(false); hitSegment(r[0], r[1], r[2], r[3], if (rightA > wasR) 2.2f else 0f)
             val sp = hypot(pvx, pvy); if (sp > 3.4f) { pvx *= 3.4f / sp; pvy *= 3.4f / sp }
-            if (py > tableH + .05f) { balls--; performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); if (balls <= 0) over = true else newBall() }
+            if (py > tableH + .05f) { balls--; MuseTheme.haptic(this, MuseTheme.Haptic.CONFIRM); if (balls <= 0) over = true else newBall() }
         }
     }
     private fun drawPinball(c: Canvas, left: Float, top: Float, w: Float, small: Boolean = false) {
@@ -275,10 +274,10 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         val digits = "%04d".format(score.coerceAtMost(9999)); val cw = u * .07f; val cy = Y(.92f); val start = X(.5f) - cw * 2
         p.color = Color.rgb(226, 230, 240); c.drawRoundRect(start - u * .012f, cy - cw * .78f, start + cw * 4 + u * .012f, cy + cw * .78f, u * .012f, u * .012f, p)
         for (i in 0..3) { p.color = Color.rgb(250, 248, 240); c.drawRect(start + i * cw + u * .004f, cy - cw * .64f, start + (i + 1) * cw - u * .004f, cy + cw * .64f, p) }
-        text.typeface = Typeface.MONOSPACE; text.isFakeBoldText = true; text.textSize = cw * .95f; text.color = Color.rgb(40, 40, 50)
+        text.typeface = MuseTheme.mono; text.isFakeBoldText = true; text.textSize = cw * .95f; text.color = Color.rgb(40, 40, 50)
         for (i in 0..3) c.drawText(digits[i].toString(), start + (i + .5f) * cw, cy + cw * .34f, text)
         text.isFakeBoldText = false
-        p.color = Color.argb(200, 255, 255, 255)
+        p.color = MuseTheme.alpha(MuseTheme.ink, 200)
         path.rewind(); path.moveTo(start - u * .09f, cy); path.lineTo(start - u * .035f, cy - cw * .6f); path.lineTo(start - u * .035f, cy + cw * .6f); path.close(); c.drawPath(path, p)
         path.rewind(); path.moveTo(start + cw * 4 + u * .09f, cy); path.lineTo(start + cw * 4 + u * .035f, cy - cw * .6f); path.lineTo(start + cw * 4 + u * .035f, cy + cw * .6f); path.close(); c.drawPath(path, p)
         if (!small) {
@@ -296,11 +295,17 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
     private var holes = listOf<Int>()
     private var mx = .5f; private var my = .5f; private var mvx = 0f; private var mvy = 0f
     private var tiltX = 0f; private var tiltY = 0f; private var wins = 0
+    private var lastEtchShake = 0L
     private val sensors = context.getSystemService(android.hardware.SensorManager::class.java)
     private val tilt = object : android.hardware.SensorEventListener {
         override fun onSensorChanged(event: android.hardware.SensorEvent) {
             val turned = if ((parent as? View)?.rotation == 180f) -1f else 1f // the screen is turned over with the device
             tiltX = -event.values[0] * turned; tiltY = event.values[1] * turned
+            // Etch-a-Sketch: a hard shake (acceleration well above gravity's ~9.8 m/s^2) shakes it clean.
+            if (playing && index == 5 && etchPath.size > 1 && now - lastEtchShake > 900) {
+                val mag = sqrt(event.values[0] * event.values[0] + event.values[1] * event.values[1] + event.values[2] * event.values[2])
+                if (mag > 16f) { lastEtchShake = now; etchReset(); MuseTheme.haptic(this@Toys, MuseTheme.Haptic.CONFIRM) }
+            }
         }
         override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
     }
@@ -312,7 +317,7 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         else sensors.unregisterListener(tilt)
     }
     override fun onDetachedFromWindow() { listen(false); super.onDetachedFromWindow() }
-    override fun onVisibilityChanged(changed: View, visibility: Int) { super.onVisibilityChanged(changed, visibility); listen(playing && index == 3 && isShown); last = 0L }
+    override fun onVisibilityChanged(changed: View, visibility: Int) { super.onVisibilityChanged(changed, visibility); listen(playing && (index == 3 || index == 5) && isShown); last = 0L }
     private fun open(r: Int, c: Int): Int {
         var n = 0
         if (r > 0 && !wallsDown[r - 1][c]) n += 1
@@ -356,14 +361,14 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
             }
         }
         for (hole in holes) if (hypot(mx - (hole % cells + .5f), my - (hole / cells + .5f)) < .2f) {
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); mx = .5f; my = .5f; mvx = 0f; mvy = 0f }
-        if (mx.toInt() == cells - 1 && my.toInt() == cells - 1) { wins++; performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); newMaze() }
+            MuseTheme.haptic(this, MuseTheme.Haptic.CONFIRM); mx = .5f; my = .5f; mvx = 0f; mvy = 0f }
+        if (mx.toInt() == cells - 1 && my.toInt() == cells - 1) { wins++; MuseTheme.haptic(this, MuseTheme.Haptic.CONFIRM); newMaze() }
     }
     private fun drawMaze(c: Canvas, cx: Float, cy: Float, size: Float, small: Boolean = false) {
         val left = cx - size / 2; val top = cy - size / 2; val cell = size / cells
         // A glowing rim, a metal tray, then the pale floor.
         p.style = Paint.Style.FILL
-        for (i in 3 downTo 1) { p.color = Color.argb(34, Color.red(accent), Color.green(accent), Color.blue(accent)); c.drawRoundRect(left - cell * .34f - i * dp(4f), top - cell * .34f - i * dp(4f), left + size + cell * .34f + i * dp(4f), top + size + cell * .34f + i * dp(4f), cell * .7f, cell * .7f, p) }
+        for (i in 3 downTo 1) { p.color = MuseTheme.alpha(accent, 34); c.drawRoundRect(left - cell * .34f - i * dp(4f), top - cell * .34f - i * dp(4f), left + size + cell * .34f + i * dp(4f), top + size + cell * .34f + i * dp(4f), cell * .7f, cell * .7f, p) }
         box.set(left - cell * .34f, top - cell * .34f, left + size + cell * .34f, top + size + cell * .34f)
         p.alpha = 255; p.shader = LinearGradient(box.left, box.top, box.right, box.bottom, intArrayOf(Color.rgb(70, 76, 94), Color.rgb(28, 30, 40), Color.rgb(84, 90, 110)), null, Shader.TileMode.CLAMP); c.drawRoundRect(box, cell * .6f, cell * .6f, p)
         p.style = Paint.Style.STROKE; p.strokeWidth = dp(2.5f); p.shader = null; p.color = tone(.45f, 1f); c.drawRoundRect(box, cell * .6f, cell * .6f, p); p.style = Paint.Style.FILL
@@ -372,9 +377,9 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         // The goal glows; pits are dark wells with a lit lower lip.
         val gx = left + (cells - .5f) * cell; val gy = top + (cells - .5f) * cell; val pulse = .5f + .5f * sin(now / 300.0).toFloat()
         p.alpha = 255; p.shader = RadialGradient(gx, gy, cell * .5f, tone(.6f, 1f), Color.argb(0, 255, 255, 255), Shader.TileMode.CLAMP); p.alpha = (140 + 100 * pulse).toInt(); c.drawCircle(gx, gy, cell * .5f, p); p.shader = null; p.alpha = 255
-        p.color = tone(.75f, 1f); c.drawCircle(gx, gy, cell * .2f, p); p.color = Color.argb(200, 255, 255, 255); c.drawCircle(gx - cell * .06f, gy - cell * .06f, cell * .07f, p)
+        p.color = tone(.75f, 1f); c.drawCircle(gx, gy, cell * .2f, p); p.color = MuseTheme.alpha(MuseTheme.ink, 200); c.drawCircle(gx - cell * .06f, gy - cell * .06f, cell * .07f, p)
         for (hole in holes) { val hx = left + (hole % cells + .5f) * cell; val hy = top + (hole / cells + .5f) * cell
-            p.color = Color.argb(150, 255, 255, 255); c.drawCircle(hx, hy + cell * .03f, cell * .27f, p)
+            p.color = MuseTheme.alpha(MuseTheme.ink, 150); c.drawCircle(hx, hy + cell * .03f, cell * .27f, p)
             p.alpha = 255; p.shader = RadialGradient(hx, hy - cell * .06f, cell * .3f, Color.rgb(4, 4, 8), Color.rgb(50, 54, 70), Shader.TileMode.CLAMP); c.drawCircle(hx, hy, cell * .25f, p); p.shader = null }
         // Walls stand up from the floor: a shadow cast down-right, a dark side, a light top.
         val t = cell * .13f
@@ -390,6 +395,166 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         if (!small) ball(c, left + mx * cell, top + my * cell, cell * .2f)
     }
 
+    // ---------------------------------------------------------------- breakout
+    private var paddleX = .5f; private var bbX = .5f; private var bbY = .85f; private var bbVx = .32f; private var bbVy = -.62f
+    private var bricks = BooleanArray(20) { true }; private var bScore = 0; private var bLives = 3; private var bOver = false
+    private fun bLeft() = width * .07f; private fun bTop() = dp(90f); private fun bW() = width * .86f; private fun bH() = height - dp(180f)
+    private fun resetBall() { bbX = paddleX; bbY = .84f; bbVx = .32f; bbVy = -.62f }
+    private fun stepBreakout(dt: Float) {
+        if (bOver) return
+        val steps = 4; val sdt = dt / steps
+        repeat(steps) { stepBreakoutOnce(sdt); if (bOver) return }
+    }
+    private fun stepBreakoutOnce(dt: Float) {
+        val r = .022f
+        bbX += bbVx * dt; bbY += bbVy * dt
+        if (bbX < r) { bbX = r; bbVx = abs(bbVx) }
+        if (bbX > 1f - r) { bbX = 1f - r; bbVx = -abs(bbVx) }
+        if (bbY < r) { bbY = r; bbVy = abs(bbVy) }
+        // Bricks: 5 across, 4 down, occupying the top 40% of the field.
+        for (i in bricks.indices) if (bricks[i]) {
+            val col = i % 5; val row = i / 5
+            val bx0 = col / 5f; val bx1 = (col + 1) / 5f; val by0 = .06f + row * .085f; val by1 = by0 + .065f
+            if (bbX + r > bx0 && bbX - r < bx1 && bbY + r > by0 && bbY - r < by1) {
+                bricks[i] = false; bScore += 10
+                // Bounce off the side it entered from, not always vertically.
+                val overlapX = min(bbX + r - bx0, bx1 - (bbX - r)); val overlapY = min(bbY + r - by0, by1 - (bbY - r))
+                if (overlapX < overlapY) bbVx = -bbVx else bbVy = -bbVy
+                MuseTheme.haptic(this, MuseTheme.Haptic.SELECT); break
+            }
+        }
+        if (bricks.none { it }) { bricks = BooleanArray(20) { true }; bScore += 50; resetBall() }
+        // Paddle.
+        val pw = .24f; val py0 = .90f
+        if (bbVy > 0f && bbY + r >= py0 && bbY - r <= py0 + .04f && abs(bbX - paddleX) < pw / 2f + r) {
+            bbY = py0 - r; bbVy = -abs(bbVy); bbVx = (bbX - paddleX) * 1.6f; MuseTheme.haptic(this, MuseTheme.Haptic.SELECT)
+        }
+        if (bbY > 1.02f) { bLives--; MuseTheme.haptic(this, MuseTheme.Haptic.CONFIRM); if (bLives <= 0) bOver = true else resetBall() }
+    }
+    private fun drawBreakout(c: Canvas, cx: Float, cy: Float, size: Float, small: Boolean = false) {
+        val left: Float; val top: Float; val w: Float; val h: Float
+        if (small) { w = size; h = size * .8f; left = cx - w / 2f; top = cy - h / 2f } else { left = bLeft(); top = bTop(); w = bW(); h = bH() }
+        fun X(x: Float) = left + x * w
+        fun Y(y: Float) = top + y * h
+        box.set(left - dp(6f), top - dp(6f), left + w + dp(6f), top + h + dp(6f))
+        p.alpha = 255; p.shader = LinearGradient(box.left, box.top, box.right, box.bottom, intArrayOf(Color.rgb(70, 76, 94), Color.rgb(28, 30, 40), Color.rgb(84, 90, 110)), null, Shader.TileMode.CLAMP); c.drawRoundRect(box, dp(10f), dp(10f), p); p.shader = null
+        box.set(left, top, left + w, top + h)
+        p.alpha = 255; p.shader = LinearGradient(left, top, left, top + h, Color.rgb(18, 22, 38), tone(.55f, .35f), Shader.TileMode.CLAMP); c.drawRoundRect(box, dp(8f), dp(8f), p); p.shader = null
+        val brickCols = intArrayOf(Color.rgb(232, 90, 90), Color.rgb(238, 160, 70), Color.rgb(240, 210, 90), Color.rgb(110, 200, 120), Color.rgb(90, 160, 240))
+        for (i in bricks.indices) if (bricks[i]) {
+            val col = i % 5; val row = i / 5
+            p.color = brickCols[row % brickCols.size]
+            c.drawRoundRect(X(col / 5f) + dp(2f), Y(.06f + row * .085f) + dp(2f), X((col + 1) / 5f) - dp(2f), Y(.125f + row * .085f) - dp(2f), dp(3f), dp(3f), p)
+        }
+        // Paddle with a lit top.
+        val pw = .24f * w; val pxc = X(paddleX); val pyy = Y(.90f)
+        p.color = Color.argb(70, 0, 0, 0); c.drawRoundRect(pxc - pw / 2f + dp(2f), pyy + dp(3f), pxc + pw / 2f + dp(2f), pyy + dp(14f) + dp(3f), dp(7f), dp(7f), p)
+        p.alpha = 255; p.shader = LinearGradient(pxc - pw / 2f, pyy, pxc + pw / 2f, pyy, tone(.7f, 1f), tone(.5f, .7f), Shader.TileMode.CLAMP); c.drawRoundRect(pxc - pw / 2f, pyy, pxc + pw / 2f, pyy + dp(14f), dp(7f), dp(7f), p); p.shader = null
+        if (!small) {
+            ball(c, X(bbX), Y(bbY), dp(9f))
+            label(c, "SCORE $bScore   BALLS $bLives", height - dp(34f), 13f, MuseTheme.alpha(MuseTheme.ink, 200))
+            if (bOver) { label(c, "GAME OVER", height * .5f, 20f, MuseTheme.ink); label(c, "TAP TO PLAY AGAIN", height * .5f + dp(28f), 12f, MuseTheme.alpha(MuseTheme.ink, 180)) }
+            else if (bScore == 0) label(c, "DRAG TO MOVE", Y(.97f) + dp(22f), 11f, MuseTheme.alpha(MuseTheme.ink, 150))
+        } else ball(c, X(.5f), Y(.62f), size * .035f)
+    }
+
+    // ---------------------------------------------------------------- etch-a-sketch
+    private var etchX = .5f; private var etchY = .5f
+    private val etchPath = mutableListOf<FloatArray>()
+    private var etchTouch = false; private var etchLastX = 0f; private var etchLastY = 0f; private var etchPathAtDown = 0
+    private fun etchReset() { etchX = .5f; etchY = .5f; etchPath.clear(); etchPath.add(floatArrayOf(etchX, etchY)) }
+    private fun drawEtch(c: Canvas, cx: Float, cy: Float, size: Float, small: Boolean = false) {
+        val w = size; val h = size * .78f; val left = cx - w / 2f; val top = cy - h / 2f
+        box.set(left - dp(10f), top - dp(10f), left + w + dp(10f), top + h + dp(10f))
+        p.alpha = 255; p.shader = LinearGradient(box.left, box.top, box.right, box.bottom, intArrayOf(Color.rgb(180, 40, 40), Color.rgb(120, 20, 20), Color.rgb(200, 60, 50)), null, Shader.TileMode.CLAMP); c.drawRoundRect(box, dp(16f), dp(16f), p); p.shader = null
+        box.set(left, top, left + w, top + h)
+        p.alpha = 255; p.shader = LinearGradient(left, top, left + w, top + h, Color.rgb(210, 214, 222), Color.rgb(170, 176, 190), Shader.TileMode.CLAMP); c.drawRoundRect(box, dp(6f), dp(6f), p); p.shader = null
+        if (etchPath.size > 1) {
+            p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.strokeCap = Paint.Cap.ROUND; p.color = Color.rgb(40, 42, 52)
+            path.rewind()
+            for ((i, pt) in etchPath.withIndex()) { val sx = left + pt[0] * w; val sy = top + pt[1] * h; if (i == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy) }
+            c.drawPath(path, p); p.style = Paint.Style.FILL; p.strokeCap = Paint.Cap.BUTT
+        }
+        // Knobs below the screen.
+        for (kx in floatArrayOf(.25f, .75f)) {
+            val kxPx = left + kx * w; val kyPx = top + h + dp(28f)
+            p.color = Color.argb(70, 0, 0, 0); c.drawCircle(kxPx + dp(2f), kyPx + dp(3f), dp(16f), p)
+            p.alpha = 255; p.shader = RadialGradient(kxPx - dp(5f), kyPx - dp(5f), dp(22f), intArrayOf(Color.WHITE, Color.rgb(170, 176, 190), Color.rgb(80, 86, 104)), floatArrayOf(0f, .6f, 1f), Shader.TileMode.CLAMP); c.drawCircle(kxPx, kyPx, dp(16f), p); p.shader = null
+        }
+        if (!small) label(c, "DRAG TO DRAW  ·  SHAKE OR TAP TO CLEAR", height - dp(20f), 11f, MuseTheme.alpha(MuseTheme.ink, 150))
+    }
+
+    // ---------------------------------------------------------------- magic 8-ball
+    private var magicAnswer = ""; private var magicShakeUntil = 0L; private var magicShowUntil = 0L
+    private val magicAnswers = arrayOf("IT IS CERTAIN", "WITHOUT A DOUBT", "YES DEFINITELY", "YOU MAY RELY ON IT", "AS I SEE IT YES", "MOST LIKELY", "OUTLOOK GOOD", "SIGNS POINT TO YES", "REPLY HAZY TRY AGAIN", "ASK AGAIN LATER", "BETTER NOT TELL YOU", "CANNOT PREDICT NOW", "DON'T COUNT ON IT", "MY REPLY IS NO", "VERY DOUBTFUL")
+    private fun drawMagic(c: Canvas, cx: Float, cy: Float, r: Float, small: Boolean = false) {
+        val shaking = now < magicShakeUntil
+        val ox = if (shaking) sin(now / 18.0).toFloat() * dp(6f) else 0f
+        val oy = if (shaking) cos(now / 22.0).toFloat() * dp(6f) else 0f
+        val x = cx + ox; val y = cy + oy
+        p.color = Color.argb(90, 0, 0, 0); c.drawOval(x - r * .9f, y + r * .75f, x + r * .9f, y + r * 1.1f, p)
+        p.alpha = 255; p.shader = RadialGradient(x - r * .35f, y - r * .4f, r * 1.5f, intArrayOf(Color.rgb(70, 74, 90), Color.rgb(12, 12, 18), Color.rgb(2, 2, 6)), floatArrayOf(0f, .45f, 1f), Shader.TileMode.CLAMP); c.drawCircle(x, y, r, p); p.shader = null
+        p.color = Color.argb(220, 255, 255, 255); c.drawCircle(x - r * .36f, y - r * .42f, r * .16f, p)
+        val showing = !shaking && now < magicShowUntil && magicAnswer.isNotEmpty()
+        if (showing) {
+            p.color = Color.rgb(24, 30, 66); c.drawCircle(x, y, r * .52f, p)
+            p.style = Paint.Style.STROKE; p.strokeWidth = dp(2f); p.color = Color.rgb(120, 150, 220); c.drawCircle(x, y, r * .52f, p); p.style = Paint.Style.FILL
+            val words = magicAnswer.split(" ")
+            val lines = mutableListOf<String>(); var line = ""
+            for (word in words) { val next = if (line.isEmpty()) word else line + " " + word; if (next.length <= 8) line = next else { lines.add(line); line = word } }
+            if (line.isNotEmpty()) lines.add(line)
+            text.typeface = MuseTheme.mono; text.textSize = dp(if (lines.size > 2) 11f else 14f); text.color = Color.rgb(180, 210, 255); text.isFakeBoldText = true
+            val lineH = dp(15f); var ly = y - (lines.size - 1) * lineH / 2f + dp(5f)
+            for (l in lines) { c.drawText(l, x, ly, text); ly += lineH }
+            text.isFakeBoldText = false
+        } else {
+            p.color = Color.WHITE; c.drawCircle(x, y, r * .42f, p)
+            text.typeface = MuseTheme.mono; text.textSize = r * .62f; text.color = Color.rgb(10, 10, 16); text.isFakeBoldText = true
+            c.drawText("8", x, y + r * .24f, text); text.isFakeBoldText = false
+        }
+        if (!small && !shaking && !showing) label(c, "TAP TO SHAKE", height - dp(24f), 13f, MuseTheme.alpha(MuseTheme.ink, 180))
+    }
+
+    // ---------------------------------------------------------------- whack-a-mole
+    private var wScore = 0; private var wTimeLeft = 30f; private var wOver = false
+    private val moles = LongArray(9) { 0L }
+    private val moleStart = LongArray(9) { 0L }
+    private fun stepWhack(dt: Float) {
+        if (wOver) return
+        wTimeLeft -= dt
+        if (wTimeLeft <= 0f) { wTimeLeft = 0f; wOver = true; MuseTheme.haptic(this, MuseTheme.Haptic.CONFIRM); return }
+        val up = moles.count { it > now }
+        if (up < 3 && Math.random() < dt * 2.2f) {
+            val empty = (0..8).filter { moles[it] <= now }
+            if (empty.isNotEmpty()) { val at = empty[(Math.random() * empty.size).toInt()]; moleStart[at] = now; moles[at] = now + 700 + (Math.random() * 700).toLong() }
+        }
+    }
+    private fun whackCell(cx: Float, cy: Float, size: Float, i: Int): FloatArray {
+        val col = i % 3; val row = i / 3; val cell = size / 3f
+        return floatArrayOf(cx - size / 2f + (col + .5f) * cell, cy - size / 2f + (row + .5f) * cell, cell)
+    }
+    private fun drawWhack(c: Canvas, cx: Float, cy: Float, size: Float, small: Boolean = false) {
+        val left = cx - size / 2f; val top = cy - size / 2f; val cell = size / 3f
+        box.set(left - dp(8f), top - dp(8f), left + size + dp(8f), top + size + dp(8f))
+        p.alpha = 255; p.shader = LinearGradient(box.left, box.top, box.right, box.bottom, intArrayOf(Color.rgb(90, 140, 80), Color.rgb(50, 90, 50), Color.rgb(110, 160, 95)), null, Shader.TileMode.CLAMP); c.drawRoundRect(box, dp(14f), dp(14f), p); p.shader = null
+        for (i in 0..8) {
+            val (hx, hy, cs) = whackCell(cx, cy, size, i)
+            p.color = Color.rgb(60, 40, 24); c.drawOval(hx - cs * .34f, hy + cs * .08f, hx + cs * .34f, hy + cs * .30f, p)
+            p.color = Color.rgb(20, 12, 6); c.drawOval(hx - cs * .30f, hy + cs * .11f, hx + cs * .30f, hy + cs * .27f, p)
+            if (moles[i] > now) {
+                val pop = min(1f, (now - moleStart[i]) / 150f)
+                val my = hy + cs * .18f - cs * .38f * pop; val r = cs * .26f
+                p.color = Color.argb(70, 0, 0, 0); c.drawOval(hx - r, hy + cs * .28f, hx + r, hy + cs * .38f, p)
+                face(c, hx, my, r)   // the Muse pops up, same face as the pinball bumper and tennis title
+            }
+        }
+        if (small) { val (hx, hy, cs) = whackCell(cx, cy, size, 4); face(c, hx, hy, cs * .26f) }
+        if (!small) {
+            label(c, "SCORE $wScore   TIME ${(wTimeLeft + .999f).toInt()}s", height - dp(30f), 13f, MuseTheme.alpha(MuseTheme.ink, 200))
+            if (wOver) { label(c, "TIME'S UP", height * .5f, 20f, MuseTheme.ink); label(c, "TAP TO PLAY AGAIN", height * .5f + dp(28f), 12f, MuseTheme.alpha(MuseTheme.ink, 180)) }
+        }
+    }
+
     // ---------------------------------------------------------------- frame, carousel, touch
     private fun closeChip() = RectF(dp(10f), dp(10f), dp(58f), dp(58f))
     private fun title(c: Canvas, which: Int, offset: Float) {
@@ -400,43 +565,51 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
                 c.save(); c.rotate(24f, cx + width * .2f, cy); racketAt(c, cx + width * .2f, cy - height * .02f, .95f, true); c.restore()
                 p.alpha = 255; p.shader = RadialGradient(cx - width * .25f, cy + height * .12f, dp(22f), Color.rgb(236, 255, 120), Color.rgb(120, 170, 20), Shader.TileMode.CLAMP); c.drawCircle(cx - width * .24f, cy + height * .13f, dp(14f), p); p.shader = null }
             2 -> { c.save(); c.rotate(-8f, cx, cy); val w = width * .36f; drawPinball(c, cx - w / 2, cy - w * tableH / 2, w, small = true); c.restore() }
-            else -> { drawMaze(c, cx, cy, width * .5f, small = true); ball(c, cx - width * .2f, cy - width * .2f, width * .034f) }
+            3 -> { drawMaze(c, cx, cy, width * .5f, small = true); ball(c, cx - width * .2f, cy - width * .2f, width * .034f) }
+            4 -> drawBreakout(c, cx, cy, width * .55f, small = true)
+            5 -> drawEtch(c, cx, cy, width * .55f, small = true)
+            6 -> drawMagic(c, cx, cy, width * .26f, small = true)
+            else -> drawWhack(c, cx, cy, width * .5f, small = true)
         }
         label(c, names[which], height * .80f + 0f * offset)
     }
     override fun onDraw(c: Canvas) {
         val t = now; val dt = if (last == 0L) 0f else (t - last).coerceAtMost(40) / 1000f; last = t
-        c.drawColor(Color.BLACK)
+        c.drawColor(MuseTheme.background)
         if (!playing) {
             if (index == 0 || slide != 0f) stepSpinner(0f)
             if (slide != 0f) { val step = dt * 5.5f; slide = if (abs(slide) <= step) 0f else slide - step * Math.signum(slide) }
             // During a slide the page that is leaving is still drawn beside the one arriving.
-            if (slide != 0f) { val from = (index - Math.signum(slide).toInt()).mod(4); c.save(); title(c, from, (slide - Math.signum(slide)) * width); c.restore() }
+            if (slide != 0f) { val from = (index - Math.signum(slide).toInt()).mod(names.size); c.save(); title(c, from, (slide - Math.signum(slide)) * width); c.restore() }
             title(c, index, slide * width)
-            for (i in 0..3) { val x = width / 2f + (i - 1.5f) * dp(16f); p.shader = null; p.color = if (i == index) Color.WHITE else Color.argb(90, 255, 255, 255)
+            for (i in names.indices) { val x = width / 2f + (i - (names.size - 1) / 2f) * dp(14f); p.shader = null; p.color = if (i == index) MuseTheme.ink else MuseTheme.alpha(MuseTheme.ink, 90)
                 if (i == index) c.drawRoundRect(x - dp(9f), height * .86f - dp(2.5f), x + dp(9f), height * .86f + dp(2.5f), dp(2.5f), dp(2.5f), p) else c.drawCircle(x, height * .86f, dp(2.5f), p) }
-            p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.strokeCap = Paint.Cap.ROUND; p.color = Color.argb(200, 255, 255, 255)
+            p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.strokeCap = Paint.Cap.ROUND; p.color = MuseTheme.alpha(MuseTheme.ink, 200)
             c.drawLine(dp(38f), dp(26f), dp(28f), dp(36f), p); c.drawLine(dp(28f), dp(36f), dp(38f), dp(46f), p); p.style = Paint.Style.FILL; p.strokeCap = Paint.Cap.BUTT
             postInvalidateOnAnimation(); return
         }
         when (index) {
             0 -> { stepSpinner(dt); spinner(c, width / 2f, height / 2f, width * .40f, angle, min(1f, abs(speed) / 1400f))
-                label(c, if (abs(speed) > 30f) "${(abs(speed) / 6f).toInt()} RPM" else "FLICK TO SPIN", height * .92f, 13f, Color.argb(170, 255, 255, 255)) }
+                label(c, if (abs(speed) > 30f) "${(abs(speed) / 6f).toInt()} RPM" else "FLICK TO SPIN", height * .92f, 13f, MuseTheme.alpha(MuseTheme.ink, 170)) }
             1 -> { stepTennis(dt); drawTennis(c) }
             2 -> { stepPinball(dt); val w = min(width * .86f, (height - dp(40f)) / tableH); drawPinball(c, (width - w) / 2f, (height - w * tableH) / 2f, w) }
-            else -> { stepMaze(dt); drawMaze(c, width / 2f, height / 2f, min(width, height) * .80f)
-                label(c, "TILT TO ROLL  ·  SOLVED $wins", height - dp(18f), 11f, Color.argb(150, 255, 255, 255)) }
+            3 -> { stepMaze(dt); drawMaze(c, width / 2f, height / 2f, min(width, height) * .80f)
+                label(c, "TILT TO ROLL  ·  SOLVED $wins", height - dp(18f), 11f, MuseTheme.alpha(MuseTheme.ink, 150)) }
+            4 -> { stepBreakout(dt); drawBreakout(c, width / 2f, height / 2f, min(width, height) * .8f) }
+            5 -> drawEtch(c, width / 2f, height / 2f, min(width * .82f, height * .55f))
+            6 -> drawMagic(c, width / 2f, height / 2f, min(width, height) * .32f)
+            else -> { stepWhack(dt); drawWhack(c, width / 2f, height / 2f, min(width, height) * .78f) }
         }
         // Close chip, top left.
-        val chip = closeChip(); p.shader = null; p.color = Color.argb(150, 20, 20, 26); c.drawCircle(chip.centerX(), chip.centerY(), dp(19f), p)
-        p.style = Paint.Style.STROKE; p.strokeWidth = dp(2.6f); p.strokeCap = Paint.Cap.ROUND; p.color = Color.WHITE
+        val chip = closeChip(); p.shader = null; p.color = MuseTheme.alpha(MuseTheme.panel, 150); c.drawCircle(chip.centerX(), chip.centerY(), dp(19f), p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = dp(2.6f); p.strokeCap = Paint.Cap.ROUND; p.color = MuseTheme.ink
         c.drawLine(chip.centerX() - dp(6f), chip.centerY() - dp(6f), chip.centerX() + dp(6f), chip.centerY() + dp(6f), p); c.drawLine(chip.centerX() - dp(6f), chip.centerY() + dp(6f), chip.centerX() + dp(6f), chip.centerY() - dp(6f), p)
         p.style = Paint.Style.FILL; p.strokeCap = Paint.Cap.BUTT
         // A short veil while the game "loads", with the name and a bar, as on the Charm.
         val since = t - opened
         if (since < 650) { p.color = Color.argb((255 * (1f - (since / 650f) * (since / 650f))).toInt().coerceIn(0, 255), 0, 0, 0); c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p)
-            if (since < 480) { label(c, names[index], height * .80f); p.color = Color.argb(70, 255, 255, 255); c.drawRoundRect(width / 2f - dp(34f), height * .86f - dp(2.5f), width / 2f + dp(34f), height * .86f + dp(2.5f), dp(2.5f), dp(2.5f), p)
-                p.color = Color.WHITE; c.drawRoundRect(width / 2f - dp(34f), height * .86f - dp(2.5f), width / 2f - dp(34f) + dp(68f) * since / 480f, height * .86f + dp(2.5f), dp(2.5f), dp(2.5f), p) } }
+            if (since < 480) { label(c, names[index], height * .80f); p.color = MuseTheme.alpha(MuseTheme.ink, 70); c.drawRoundRect(width / 2f - dp(34f), height * .86f - dp(2.5f), width / 2f + dp(34f), height * .86f + dp(2.5f), dp(2.5f), dp(2.5f), p)
+                p.color = MuseTheme.ink; c.drawRoundRect(width / 2f - dp(34f), height * .86f - dp(2.5f), width / 2f - dp(34f) + dp(68f) * since / 480f, height * .86f + dp(2.5f), dp(2.5f), dp(2.5f), p) } }
         postInvalidateOnAnimation()
     }
     private var downX = 0f; private var downY = 0f; private var downAt = 0L
@@ -445,9 +618,13 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
         when (index) { 0 -> { angle = 0f; speed = 0f }
             1 -> { mine = 0; theirs = 0; gamesMine = 0; gamesTheirs = 0; me = 0f; foe = 0f; serve(true) }
             2 -> { score = 0; balls = 3; over = false; newBall() }
-            else -> { wins = 0; newMaze() } }
-        listen(index == 3)
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            3 -> { wins = 0; newMaze() }
+            4 -> { bScore = 0; bLives = 3; bOver = false; bricks = BooleanArray(20) { true }; paddleX = .5f; resetBall() }
+            5 -> etchReset()
+            6 -> { magicAnswer = ""; magicShakeUntil = 0L; magicShowUntil = 0L }
+            else -> { wScore = 0; wTimeLeft = 30f; wOver = false; for (i in moles.indices) moles[i] = 0L } }
+        listen(index == 3 || index == 5)
+        MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
     }
     @Suppress("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -460,7 +637,7 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
                 when {
                     tap && e.x < dp(70f) && e.y < dp(70f) -> onBack()
                     tap -> start()
-                    abs(dx) > dp(50f) && abs(dx) > abs(dy) -> { index = (index + if (dx < 0) 1 else -1).mod(4); slide = if (dx < 0) 1f else -1f; last = 0L; performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+                    abs(dx) > dp(50f) && abs(dx) > abs(dy) -> { index = (index + if (dx < 0) 1 else -1).mod(names.size); slide = if (dx < 0) 1f else -1f; last = 0L; MuseTheme.haptic(this, MuseTheme.Haptic.SELECT) }
                     dy > dp(70f) -> onBack()
                 }
             }
@@ -480,10 +657,50 @@ internal class Toys(context: Context, private val accent: Int) : View(context) {
                 if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
                     if (over) { score = 0; balls = 3; over = false; newBall() } else if (inLane) launch()
                     val x = e.getX(e.actionIndex); if (x < width / 2f) leftUp = true else rightUp = true
-                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    MuseTheme.haptic(this, MuseTheme.Haptic.SELECT)
                 }
                 if (action == MotionEvent.ACTION_POINTER_UP) { if (e.getX(e.actionIndex) < width / 2f) leftUp = false else rightUp = false }
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) { leftUp = false; rightUp = false }
+            }
+            4 -> {
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                    if (bOver) { bScore = 0; bLives = 3; bOver = false; bricks = BooleanArray(20) { true }; resetBall() }
+                    paddleX = ((e.x - bLeft()) / bW()).coerceIn(.12f, .88f)
+                }
+            }
+            5 -> {
+                when (action) {
+                    MotionEvent.ACTION_DOWN -> { etchTouch = true; etchLastX = e.x; etchLastY = e.y; etchPathAtDown = etchPath.size }
+                    MotionEvent.ACTION_MOVE -> if (etchTouch) {
+                        val prevX = etchX; val prevY = etchY
+                        etchX = (etchX + (e.x - etchLastX) / width * 1.5f).coerceIn(.03f, .97f)
+                        etchY = (etchY + (e.y - etchLastY) / height * 1.5f).coerceIn(.03f, .97f)
+                        etchLastX = e.x; etchLastY = e.y
+                        if (hypot(etchX - prevX, etchY - prevY) > .003f) {
+                            etchPath.add(floatArrayOf(etchX, etchY))
+                            if (etchPath.size > 4000) { val kept = etchPath.filterIndexed { idx, _ -> idx % 2 == 0 || idx == etchPath.lastIndex }; etchPath.clear(); etchPath.addAll(kept) }
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (tap && etchPath.size == etchPathAtDown) { etchReset(); MuseTheme.haptic(this, MuseTheme.Haptic.CONFIRM) }
+                        etchTouch = false
+                    }
+                }
+            }
+            6 -> if (action == MotionEvent.ACTION_DOWN && now >= magicShakeUntil) {
+                magicAnswer = magicAnswers[(Math.random() * magicAnswers.size).toInt()]
+                magicShakeUntil = now + 700; magicShowUntil = magicShakeUntil + 2600
+                MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
+            }
+            else -> if (action == MotionEvent.ACTION_DOWN) {
+                if (wOver) { wScore = 0; wTimeLeft = 30f; wOver = false; for (i in moles.indices) moles[i] = 0L }
+                else {
+                    val size = min(width, height) * .78f; val cx = width / 2f; val cy = height / 2f
+                    for (i in 0..8) if (moles[i] > now) {
+                        val (hx, hy, cs) = whackCell(cx, cy, size, i)
+                        if (hypot(e.x - hx, e.y - (hy - cs * .15f)) < cs * .34f) { moles[i] = 0L; wScore++; MuseTheme.haptic(this, MuseTheme.Haptic.SELECT); break }
+                    }
+                }
             }
         }
         return true

@@ -79,10 +79,10 @@ internal class ThemePicker(context: Context, private val own: Int, private var c
         return floatArrayOf(width / 2f + (cos(a) * r).toFloat(), height * .53f + (sin(a) * r).toFloat()) }
     init { defaultFocusHighlightEnabled = false }
     override fun onDraw(c: Canvas) {
-        c.drawColor(Color.BLACK)
-        text.typeface = Typeface.MONOSPACE; text.letterSpacing = .2f; text.textSize = dp(15f); text.color = Color.WHITE; text.isFakeBoldText = true
+        c.drawColor(MuseTheme.background)
+        text.typeface = MuseTheme.mono; text.letterSpacing = .2f; text.textSize = dp(15f); text.color = MuseTheme.ink; text.isFakeBoldText = true
         c.drawText("THEME", width / 2f, dp(46f), text); text.letterSpacing = 0f; text.isFakeBoldText = false
-        p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.strokeCap = Paint.Cap.ROUND; p.color = Color.WHITE
+        p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.strokeCap = Paint.Cap.ROUND; p.color = MuseTheme.ink
         c.drawLine(dp(38f), dp(30f), dp(28f), dp(40f), p); c.drawLine(dp(28f), dp(40f), dp(38f), dp(50f), p); p.style = Paint.Style.FILL
         val hsv = FloatArray(3).also { Color.colorToHSV(current, it) }
         val cx = width / 2f; val cy = height * .53f
@@ -90,16 +90,16 @@ internal class ThemePicker(context: Context, private val own: Int, private var c
         p.color = Color.HSVToColor(floatArrayOf(hsv[0], .78f, .96f)); c.drawRoundRect(cx - dp(50f), cy + dp(6f), cx + dp(50f), cy + dp(46f), dp(20f), dp(20f), p)
         for (i in 0..hues.size) { val s = spot(i); val picked = if (i == 0) chosen == null else chosen == colour(i)
             p.color = colour(i); c.drawCircle(s[0], s[1], dp(if (picked) 17f else 12f), p)
-            if (picked) { p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.color = Color.WHITE; c.drawCircle(s[0], s[1], dp(22f), p); p.style = Paint.Style.FILL }
+            if (picked) { p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.color = MuseTheme.ink; c.drawCircle(s[0], s[1], dp(22f), p); p.style = Paint.Style.FILL }
             if (i == 0) { p.color = Color.argb(200, 0, 0, 0); c.drawCircle(s[0], s[1], dp(4f), p) } }
-        text.typeface = Typeface.DEFAULT; text.textSize = dp(13f); text.color = Color.rgb(150, 152, 164)
+        text.typeface = MuseTheme.sans; text.textSize = dp(13f); text.color = MuseTheme.inkMuted
         c.drawText(if (chosen == null) "Following your Muse's colour" else "Tap the top dot to follow your Muse", width / 2f, height - dp(26f), text)
     }
     internal fun stepTheme(direction: Int) {
         val currentIdx = if (chosen == null) 0 else (1..hues.size).firstOrNull { colour(it) == chosen } ?: 0
         val next = (currentIdx + direction).mod(hues.size + 1)
         chosen = if (next == 0) null else colour(next)
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
         invalidate()
     }
     @SuppressLint("ClickableViewAccessibility")

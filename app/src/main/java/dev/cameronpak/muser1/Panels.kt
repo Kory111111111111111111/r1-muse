@@ -14,7 +14,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
@@ -33,27 +32,29 @@ internal class SettingsRow(val group: String, val title: String, val value: () -
  * Plain rows; a tap runs the row's action and refreshes the values.
  */
 @SuppressLint("ViewConstructor")
-internal class SettingsPanel(context: Context, private val accent: Int, private val rows: () -> List<SettingsRow>,
+internal class SettingsPanel(context: Context, private var accent: Int, private val rows: () -> List<SettingsRow>,
                              private val onBack: () -> Unit, private val heading: String = "Settings") : ScrollView(context) {
     private val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     init {
-        setBackgroundColor(Color.BLACK); isVerticalScrollBarEnabled = false
+        setBackgroundColor(MuseTheme.background); isVerticalScrollBarEnabled = false
         addView(list, LayoutParams(-1, -2))
         rebuild()
     }
+    fun applyTheme(value: Int) { if (accent != value) { accent = value; rebuild() } }
     fun rebuild() {
+        val kept = scrollY
         list.removeAllViews()
         val head = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(14), dp(12), dp(6)) }
         head.addView(TextView(context).apply {
-            text = "‹"; textSize = 26f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(Color.rgb(28, 28, 30)) }
+            text = "‹"; textSize = 26f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
+            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(MuseTheme.panel) }
             setOnClickListener { onBack() }
         }, LinearLayout.LayoutParams(dp(52), dp(44)))
         head.addView(TextView(context).apply {
             // The Charm heads its settings pages in spaced capitals.
-            text = heading.uppercase(); textSize = 15f; setTextColor(Color.WHITE); setPadding(dp(18), 0, 0, 0)
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); letterSpacing = .2f
+            text = heading.uppercase(); textSize = 15f; setTextColor(MuseTheme.ink); setPadding(dp(18), 0, 0, 0)
+            typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD); letterSpacing = .2f
         })
         list.addView(head)
         var group = ""
@@ -61,15 +62,15 @@ internal class SettingsPanel(context: Context, private val accent: Int, private 
             if (row.group != group) {
                 group = row.group
                 list.addView(TextView(context).apply {
-                    text = group; textSize = 11f; typeface = Typeface.MONOSPACE; letterSpacing = .18f; isAllCaps = true
+                    text = group; textSize = 11f; typeface = MuseTheme.mono; letterSpacing = .18f; isAllCaps = true
                     setTextColor(accent); setPadding(dp(22), dp(18), dp(22), dp(6))
                 })
             }
             val line = LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(16), 0)
-                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(Color.rgb(22, 22, 26)) }
+                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(MuseTheme.panel) }
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
                     row.action(); postDelayed({ if (isAttachedToWindow) rebuild() }, 200)
                 }
             }
@@ -77,12 +78,13 @@ internal class SettingsPanel(context: Context, private val accent: Int, private 
                 background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(accent) }
             }, LinearLayout.LayoutParams(dp(12), dp(12)))
             line.addView(TextView(context).apply {
-                text = row.title; textSize = 17f; setTextColor(Color.WHITE); setPadding(dp(14), 0, 0, 0); maxLines = 1
+                text = row.title; textSize = 17f; setTextColor(MuseTheme.ink); setPadding(dp(14), 0, 0, 0); maxLines = 1
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            line.addView(TextView(context).apply { text = row.value(); textSize = 15f; setTextColor(Color.rgb(160, 162, 172)) })
+            line.addView(TextView(context).apply { text = row.value(); textSize = 15f; setTextColor(MuseTheme.inkMuted) })
             list.addView(line, LinearLayout.LayoutParams(-1, dp(54)).apply { leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(6) })
         }
         list.addView(View(context), LinearLayout.LayoutParams(-1, dp(24)))
+        post { if (isAttachedToWindow) scrollTo(0, kept) }
     }
 }
 
@@ -139,7 +141,7 @@ internal class VoiceNotes(context: Context) : View(context) {
                 }
             } catch (_: Exception) {}
         }, "voice-note").also { it.start() }
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        MuseTheme.haptic(this, MuseTheme.Haptic.CONFIRM)
         invalidate()
     }
 
@@ -149,7 +151,7 @@ internal class VoiceNotes(context: Context) : View(context) {
         thread?.join(1500)
         recorder?.release(); recorder = null; thread = null
         val bytes = synchronized(pcm) { pcm.toByteArray() }
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
         invalidate()
         if (send && bytes.size >= 16000) onDone(Wave.encode(bytes)) // at least half a second
     }
@@ -228,7 +230,7 @@ internal class VoiceNotes(context: Context) : View(context) {
         when {
             back().contains(event.x, event.y) -> { stop(false); onBack() }
             !active.get() && queuedCount > 0 && discardPill().contains(event.x, event.y) -> {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); onDiscardQueued()
+                MuseTheme.haptic(this, MuseTheme.Haptic.WARN); onDiscardQueued()
             }
             button().contains(event.x, event.y) -> if (active.get()) stop(true) else start()
         }

@@ -15,9 +15,9 @@ import java.time.format.DateTimeFormatter
 
 internal class DeskClockDialog(host: Activity, private val battery: () -> Int, onClose: () -> Unit) : MuseDialog(host, R.style.Theme_Muse) {
     private val weatherScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val weather = TextView(host).apply { textSize=17f; setTextColor(Color.WHITE); gravity=Gravity.CENTER }
-    private val metrics = TextView(host).apply { textSize=14f; setTextColor(Color.LTGRAY); gravity=Gravity.CENTER; visibility=android.view.View.GONE }
-    private val source = TextView(host).apply { textSize=11f; setTextColor(Color.GRAY); gravity=Gravity.CENTER }
+    private val weather = TextView(host).apply { textSize=17f; setTextColor(MuseTheme.ink); gravity=Gravity.CENTER }
+    private val metrics = TextView(host).apply { textSize=14f; setTextColor(MuseTheme.inkMuted); gravity=Gravity.CENTER; visibility=android.view.View.GONE }
+    private val source = TextView(host).apply { textSize=11f; setTextColor(MuseTheme.inkMuted); gravity=Gravity.CENTER }
     private val weatherHost = host
     private fun refreshWeather(forceRefresh:Boolean=false) {
         weatherScope.launch {
@@ -52,10 +52,10 @@ internal class DeskClockDialog(host: Activity, private val battery: () -> Int, o
         }
     }
     private val handler = Handler(Looper.getMainLooper())
-    private val time = TextView(host).apply { textSize = 62f; setTextColor(Color.rgb(255,139,66)); gravity = Gravity.CENTER }
-    private val date = TextView(host).apply { textSize = 18f; setTextColor(Color.LTGRAY); gravity = Gravity.CENTER }
-    private val detail = TextView(host).apply { textSize = 15f; setTextColor(Color.WHITE); gravity = Gravity.CENTER }
-    private val charge = TextView(host).apply { textSize = 13f; setTextColor(Color.GRAY); gravity = Gravity.CENTER }
+    private val time = TextView(host).apply { textSize = 62f; setTextColor(MuseTheme.accentBright(host)); gravity = Gravity.CENTER }
+    private val date = TextView(host).apply { textSize = 18f; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER }
+    private val detail = TextView(host).apply { textSize = 15f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER }
+    private val charge = TextView(host).apply { textSize = 13f; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER }
     private val tick = object : Runnable {
         override fun run() {
             val now = if(BuildConfig.DEMO) LocalDateTime.of(2026,10,7,10,30) else LocalDateTime.now()
@@ -70,13 +70,13 @@ internal class DeskClockDialog(host: Activity, private val battery: () -> Int, o
         val pad = (24 * host.resources.displayMetrics.density).toInt()
         val root = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            setPadding(pad,pad,pad,pad); setBackgroundColor(Color.rgb(8,10,9))
+            setPadding(pad,pad,pad,pad); setBackgroundColor(MuseTheme.background)
             setOnClickListener { dismiss() }
         }
         for (view in listOf(date,time,weather,metrics,source,charge,detail)) root.addView(view,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = pad/2 })
         root.addView(TextView(host).apply {
             text = UiText.text(host,"터치하여 대화로", "タップして会話へ", "Tap to return to conversation")
-            textSize = 13f; setTextColor(Color.GRAY); gravity = Gravity.CENTER
+            textSize = 13f; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER
         })
         weather.setOnClickListener {
             if(!BuildConfig.DEMO && !ClockWeather.permitted(context)) ClockWeather.request(weatherHost)

@@ -29,10 +29,10 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
     private val ticker=object:Runnable{override fun run(){render();handler.postDelayed(this,500)}}
     private fun t(a:String,b:String,c:String)=UiText.text(this,a,b,c)
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
-    private fun label(s:String,size:Float=15f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(dp(8),dp(8),dp(8),dp(4))}
-    private fun button(s:String,action:()->Unit)=Button(this).apply{text=s;isAllCaps=false;textSize=13f;setTextColor(Color.rgb(255,163,55));background=GradientDrawable().apply{setColor(Color.rgb(30,32,30));cornerRadius=dp(14).toFloat()};setOnClickListener{runCatching{action()}.onFailure{MuseAlertDialogBuilder(host).setMessage(t("설정하지 못했습니다. 권한과 시간을 확인해 주세요.","権限と時刻を確認してください。","Could not save. Check permissions and time.")).setPositiveButton("OK",null).show()}}}
+    private fun label(s:String,size:Float=15f)=TextView(this).apply{text=s;textSize=size;setTextColor(MuseTheme.ink);setPadding(dp(8),dp(8),dp(8),dp(4))}
+    private fun button(s:String,action:()->Unit)=Button(this).apply{text=s;isAllCaps=false;textSize=13f;setTextColor(MuseTheme.accentBright(this@ClockPanel));background=GradientDrawable().apply{setColor(MuseTheme.panel);cornerRadius=dp(14).toFloat()};setOnClickListener{runCatching{action()}.onFailure{MuseAlertDialogBuilder(host).setMessage(t("설정하지 못했습니다. 권한과 시간을 확인해 주세요.","権限と時刻を確認してください。","Could not save. Check permissions and time.")).setPositiveButton("OK",null).show()}}}
     init {
-        val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(Color.rgb(10,13,11));setPadding(dp(12),dp(16),dp(12),dp(12))}
+        val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(MuseTheme.background);setPadding(dp(12),dp(16),dp(12),dp(12))}
         root.addView(button(t("‹ 대화로","‹ 会話へ","‹ Conversation")){if(editing)showList()else close()},LinearLayout.LayoutParams(-1,dp(40)))
         root.addView(label(t("알람 · 타이머","アラーム・タイマー","Alarms · timers"),20f))
         scroll=ScrollView(this);content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};scroll.addView(content);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));footer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};root.addView(footer,LinearLayout.LayoutParams(-1,-2));view=root
@@ -96,14 +96,14 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
         val initial=java.time.LocalTime.now().plusHours(1)
         val hour=picker(23,initial.hour);val minute=picker(59,0)
         wheels(hour,minute,t("시","時","Hour"),t("분","分","Minute"))
-        val weekdays=CheckBox(this).apply{text=t("평일마다 반복","平日に繰り返す","Repeat weekdays");setTextColor(Color.WHITE);textSize=14f}
+        val weekdays=CheckBox(this).apply{text=t("평일마다 반복","平日に繰り返す","Repeat weekdays");setTextColor(MuseTheme.ink);textSize=14f}
         content.addView(weekdays,LinearLayout.LayoutParams(-1,dp(40)))
         content.addView(label(t("지나간 시간은 다음 날로 설정됩니다","過ぎた時刻は翌日に設定","Past times are set for tomorrow"),11f))
         row(button(t("취소","キャンセル","Cancel")){showList()},button(t("알람 저장","保存","Save alarm")){save(ClockCommand("alarm",hour=hour.value,minute=minute.value,weekdays=weekdays.isChecked))})
     }
     private fun reminder(initialTitle:String="",initialDate:LocalDate=LocalDate.now(),initialHour:Int=LocalTime.now().plusHours(1).hour,initialMinute:Int=LocalTime.now().minute){
         editor(t("일정·약속 리마인더","予定リマインダー","Appointment reminder"))
-        val title=EditText(this).apply{hint=t("내용 · 예: 거래처에 전화","内容・例：取引先に電話","What · e.g. Call a client");setTextColor(Color.WHITE);setHintTextColor(Color.GRAY);textSize=15f;maxLines=3;filters=arrayOf(android.text.InputFilter.LengthFilter(160))}
+        val title=EditText(this).apply{hint=t("내용 · 예: 거래처에 전화","内容・例：取引先に電話","What · e.g. Call a client");setTextColor(MuseTheme.ink);setHintTextColor(MuseTheme.inkMuted);textSize=15f;maxLines=3;filters=arrayOf(android.text.InputFilter.LengthFilter(160))}
         title.setText(initialTitle)
         content.addView(title,LinearLayout.LayoutParams(-1,dp(60)))
         val hour=picker(23,initialHour);val minute=picker(59,initialMinute)

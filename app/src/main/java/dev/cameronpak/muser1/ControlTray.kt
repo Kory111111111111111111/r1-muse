@@ -10,10 +10,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.Typeface
 import android.os.BatteryManager
 import android.os.SystemClock
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
@@ -55,7 +53,7 @@ internal class ControlTray(context: Context) : View(context) {
     class Item(val icon: String, val action: () -> Unit)
 
     var items: List<Item> = emptyList()
-    var accent = Color.rgb(120, 100, 255)
+    var accent = MuseTheme.accentBright(context)
     var soundOn: () -> Boolean = { true }
     var onDismiss: () -> Unit = {}
     /** 0 hidden, 1 fully shown; buttons pop in as it grows. */
@@ -63,8 +61,8 @@ internal class ControlTray(context: Context) : View(context) {
         set(value) { field = value; invalidate() }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(226, 226, 232); typeface = Typeface.MONOSPACE; textAlign = Paint.Align.CENTER }
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = MuseTheme.ink; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = MuseTheme.ink; typeface = MuseTheme.mono; textAlign = Paint.Align.CENTER }
     private val shape = Path()
     private val pop = OvershootInterpolator(2.4f)
     private var chargeLevel = -1
@@ -114,7 +112,7 @@ internal class ControlTray(context: Context) : View(context) {
 
     private fun icon(canvas: Canvas, name: String, r: RectF) {
         val cx = r.centerX(); val cy = r.centerY(); val u = r.width() / 60f
-        ink.strokeWidth = 2.6f * u; ink.style = Paint.Style.STROKE; ink.color = Color.WHITE
+        ink.strokeWidth = 2.6f * u; ink.style = Paint.Style.STROKE; ink.color = MuseTheme.ink
         when (name) {
             "camera" -> {
                 canvas.drawRoundRect(cx - 13 * u, cy - 8 * u, cx + 13 * u, cy + 10 * u, 4 * u, 4 * u, ink)
@@ -181,7 +179,7 @@ internal class ControlTray(context: Context) : View(context) {
             chargeReadAt = uptime
         }
         val level = chargeLevel
-        ink.color = Color.rgb(226, 226, 232); ink.alpha = alpha; ink.strokeWidth = dp(1.6f); ink.style = Paint.Style.STROKE
+        ink.color = MuseTheme.ink; ink.alpha = alpha; ink.strokeWidth = dp(1.6f); ink.style = Paint.Style.STROKE
         val bx = width / 2f - dp(74f); val by = y - dp(15f)
         canvas.drawRoundRect(bx, by, bx + dp(24f), by + dp(13f), dp(3f), dp(3f), ink)
         canvas.drawLine(bx + dp(26.5f), by + dp(4f), bx + dp(26.5f), by + dp(9f), ink)
@@ -201,7 +199,7 @@ internal class ControlTray(context: Context) : View(context) {
         if (event.actionMasked == MotionEvent.ACTION_UP) {
             val m = metrics()
             val hit = items.indices.firstOrNull { button(it, m).contains(event.x, event.y) }
-            if (hit != null) { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); items[hit].action(); invalidate() }
+            if (hit != null) { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); items[hit].action(); invalidate() }
             else if (event.y < m.top - dp(32f)) onDismiss()
         }
         return true
