@@ -24,6 +24,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import dev.cameronpak.muser1.pairing.PairingServer
 import dev.cameronpak.muser1.transport.MuseConnection
+import dev.cameronpak.muser1.transport.OutsideRouting
 import kotlinx.coroutines.*
 
 class MainActivity : MuseActivity() {
@@ -1177,14 +1178,13 @@ class MainActivity : MuseActivity() {
         // foreign one keeps the gadget silent. Muse's tasks can occupy extra sequence slots between a foreign
         // question and its answer, so a bounded range is matched, not one exact position.
         val proactive = parent.isBlank()
-        val ours = !proactive && connection?.isOwnTurnMessage(parent) == true
-        val foreignAnswer = when {
-            lastForeignUserSeq > 0 && messageSeq > 0 ->
-                messageSeq > lastForeignUserSeq &&
-                    messageSeq <= (if (lastOwnUserSeq > lastForeignUserSeq) lastOwnUserSeq else lastForeignUserSeq + 6)
-            else -> android.os.SystemClock.elapsedRealtime() - lastForeignUserAt < 90_000
-        }
-        val speak = (proactive && !foreignAnswer) || ours
+        val speak = OutsideRouting.shouldSpeak(
+            parent = parent,
+            messageSeq = messageSeq,
+            ownTurn = !proactive && connection?.isOwnTurnMessage(parent) == true,
+            seen = OutsideRouting.Seen(lastForeignUserSeq, lastOwnUserSeq, lastForeignUserAt.takeIf { it > 0 }),
+            nowMs = android.os.SystemClock.elapsedRealtime(),
+        )
         // Screen dark: light it first, and show the message once the Muse is back on screen
         // (shown at once, the waking screen wipes it).
         if (asleepLink && speak && !afterWake) { wakeScreen(); screen.postDelayed({ receiveOutside(id, text, parent, messageSeq, true) }, 1500); return }
