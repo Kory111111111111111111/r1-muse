@@ -72,6 +72,19 @@ internal class DisplayHistory(context: Context) {
         }
     }
 
+    /** Called when decoding failed: set the unreadable file aside (kept as .bad) and go back to an empty history. */
+    fun quarantine(): Boolean = synchronized(lock) {
+        val had = latest != null || file.baseFile.exists()
+        if (file.baseFile.exists()) {
+            val bad = File(file.baseFile.parent, file.baseFile.name + ".bad")
+            bad.delete()
+            file.baseFile.renameTo(bad)
+        }
+        file.delete()
+        latest = null
+        had
+    }
+
     fun save(turns: List<ConversationTurn>) {
         synchronized(lock) {
             val text = encodeHistory(turns)

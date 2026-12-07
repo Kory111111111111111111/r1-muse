@@ -52,7 +52,8 @@ if [ -z "$APK" ]; then
   if [ -n "$local_apk" ]; then APK=$local_apk
   else
     command -v gh >/dev/null || die "No APK given and no local build. Pass a path, build one, or install gh to download the release."
-    tmp=$(mktemp -d); gh release download --pattern '*.apk' --dir "$tmp" || die "Could not download a release APK."
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT INT TERM
+    gh release download --pattern '*.apk' --dir "$tmp" || die "Could not download a release APK."
     APK=$(ls "$tmp"/*.apk | head -1)
   fi
 fi
@@ -68,7 +69,7 @@ if ! out=$("$ADB" install -r "$APK" 2>&1); then
 fi
 
 say "Granting permissions"
-for p in RECORD_AUDIO CAMERA ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION POST_NOTIFICATIONS BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE READ_BASIC_PHONE_STATE; do
+for p in RECORD_AUDIO CAMERA ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION POST_NOTIFICATIONS BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE; do
   sh pm grant $PKG android.permission.$p 2>/dev/null || echo "  (skipped $p)"
 done
 sh cmd appops set $PKG SCHEDULE_EXACT_ALARM allow || true

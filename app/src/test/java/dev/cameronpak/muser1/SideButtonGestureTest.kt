@@ -107,4 +107,41 @@ class SideButtonGestureTest {
         assertEquals(NONE, gesture.up(3000, 4100, false))
         assertEquals(LOCK, gesture.up(4000, 4125, false))
     }
+
+    @Test fun multiPressSingleTapIsInstantWhenDisabledAndDelayedWhenEnabled() {
+        val multi = SideButtonMultiPress()
+        assertFalse(multi.onDown(1000, enabled = false))
+        assertEquals(SideButtonMultiPress.Outcome.RUN_NOW, multi.onAction(LOCK, 1100, enabled = false))
+        assertNull(multi.pendingLockAt)
+
+        assertFalse(multi.onDown(2000, enabled = true))
+        assertEquals(SideButtonMultiPress.Outcome.DELAY_LOCK, multi.onAction(LOCK, 2100, enabled = true))
+        assertFalse(multi.onTimeout(2379))
+        assertTrue(multi.onTimeout(2380))
+        assertFalse(multi.onTimeout(2500))
+    }
+
+    @Test fun multiPressFastDoubleTapFiresDoubleTapAndTapHoldStaysHold() {
+        val multi = SideButtonMultiPress()
+        assertFalse(multi.onDown(1000, enabled = true))
+        assertEquals(SideButtonMultiPress.Outcome.DELAY_LOCK, multi.onAction(LOCK, 1100, enabled = true))
+        assertFalse(multi.onDown(1250, enabled = true))
+        assertEquals(SideButtonMultiPress.Outcome.DOUBLE_TAP, multi.onAction(LOCK, 1320, enabled = true))
+        assertFalse(multi.onTimeout(2000))
+
+        // Tap followed immediately by hold must enter HOLD, not fire double-tap.
+        assertFalse(multi.onDown(3000, enabled = true))
+        assertEquals(SideButtonMultiPress.Outcome.DELAY_LOCK, multi.onAction(LOCK, 3080, enabled = true))
+        assertFalse(multi.onDown(3200, enabled = true))
+        assertEquals(SideButtonMultiPress.Outcome.IGNORE, multi.onAction(HOLD, 3500, enabled = true))
+        assertEquals(SideButtonMultiPress.Outcome.IGNORE, multi.onAction(FINISH, 3800, enabled = true))
+    }
+
+    @Test fun multiPressInterruptNeverWaitsAndExpiredDownFlushesFirst() {
+        val multi = SideButtonMultiPress()
+        assertEquals(SideButtonMultiPress.Outcome.IGNORE, multi.onAction(INTERRUPT, 1100, enabled = true))
+        assertEquals(SideButtonMultiPress.Outcome.DELAY_LOCK, multi.onAction(LOCK, 2000, enabled = true))
+        assertTrue(multi.onDown(2400, enabled = true))
+        assertNull(multi.pendingLockAt)
+    }
 }

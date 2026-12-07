@@ -257,6 +257,10 @@ internal class MuseScreen(
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     var settingsRows: () -> List<SettingsRow> = { emptyList() }
     var onVoiceNote: (ByteArray) -> Unit = {}
+    var onDiscardQueuedNotes: () -> Unit = {}
+    private var voiceNotesReady = false
+    var queuedNotesCount: Int = 0
+        set(value) { if (field != value) { field = value; if (voiceNotesReady) voiceNotes.queuedCount = value; invalidate() } }
     /** A link in a bubble was tapped. */
     var onOpenLink: (String) -> Unit = {}
     /** What Muse says it is doing right now; shown beside the task timer. */
@@ -270,7 +274,7 @@ internal class MuseScreen(
     private val bareLink = Regex("""https?://[^\s)\]>]+""")
     private var linkDownX = 0f; private var linkDownY = 0f; private var linkDownAt = 0L
     private val settingsPanel by lazy { SettingsPanel(context, AvatarSync.accentBright(context), { settingsRows() }, { setPage(0) }).also { it.visibility = View.GONE } }
-    private val voiceNotes by lazy { VoiceNotes(context).also { it.onBack = { setPage(0) }; it.onDone = { wav -> setPage(0); onVoiceNote(wav) }; it.visibility = View.GONE } }
+    private val voiceNotes by lazy { VoiceNotes(context).also { voiceNotesReady = true; it.onBack = { setPage(0) }; it.onDone = { wav -> setPage(0); onVoiceNote(wav) }; it.onDiscardQueued = { onDiscardQueuedNotes() }; it.queuedCount = queuedNotesCount; it.visibility = View.GONE } }
     private var readerOpen = false
     private var hasHistoryNow = false
     private var captionSource = ""
@@ -335,7 +339,9 @@ internal class MuseScreen(
             captionEnded = false
             removeCallbacks(captionStart); postDelayed(captionStart, if (avatarPhase == Phase.SPEAKING) 0 else 1800)
         }
-        if (!captionRunning) showCaption(captionChunks.getOrElse(captionIndex) { "" })
+        // The first line waits for the voice (Phase.SPEAKING starts the stepping; the delays above are the
+        // speaker-off fallback): showing it on arrival put the text far ahead of the audio on this device,
+        // where the reply's voice is fetched over the network before it can play.
     }
     private var captionEnded = false
     /** A long answer is easier read as a bubble: open the conversation page at the top of the latest message. */
@@ -704,8 +710,13 @@ internal class MuseScreen(
         if (now < pillUntil) {
             // Battery pill over the Muse's lower body.
             val shown = ((now - boltStart) / 260f).coerceIn(0f, 1f) * ((pillUntil - now) / 400f).coerceIn(0f, 1f)
-            val level = context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
-                ?.let { it.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, 0) * 100 / it.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1) } ?: 0
+            // Cached: reading the sticky battery broadcast is IPC; do not pay it on every animation frame.
+            if (chargeLevel < 0 || now - chargeReadAt > 2000) {
+                chargeLevel = context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+                    ?.let { it.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, 0) * 100 / it.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1) } ?: 0
+                chargeReadAt = now
+            }
+            val level = chargeLevel
             val label = "$level%"
             pillText.textSize = dp(22).toFloat(); pillText.alpha = (255 * shown).toInt()
             val textWidth = pillText.measureText(label)
@@ -893,6 +904,7 @@ internal class MuseScreen(
             start()
         }
     }
+    fun openNotes() = setPage(3)
     fun openTray() {
         if (!simple || page != 0) return
         if (tray.parent == null) { addView(tray, indexOfChild(volume)); requestLayout() }
@@ -923,6 +935,19 @@ internal class MuseScreen(
     private var followingLatest = true
 
     internal fun scrollConversation(direction: Int, move: Boolean): Boolean {
+        if (overlay != null) {
+            if (move) {
+                when (val current = overlay) {
+                    is ThemePicker -> current.stepTheme(direction)
+                    is ScrollView -> current.smoothScrollBy(0, direction * dp(54))
+                }
+            }
+            return true
+        }
+        if (page == 2 && settingsPanel.parent != null) {
+            if (move) settingsPanel.smoothScrollBy(0, direction * dp(54))
+            return true
+        }
         if (!conversation || !scroll.isShown) return false
         if (move) {
             scroll.requestFocus()
@@ -984,6 +1009,7 @@ internal class MuseScreen(
     // Local addition: pictures from Muse. In the conversation they are a grid inside the bubble; when
     // they arrive they also cover the screen for a while (tap to put them away).
     private val gridCache = object : android.util.LruCache<String, android.graphics.Bitmap>(10) {}
+    private var chargeLevel = -1; private var chargeReadAt = 0L
     private fun decodePicture(file: java.io.File, target: Int): android.graphics.Bitmap? = runCatching {
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeFile(file.path, bounds)
@@ -992,16 +1018,17 @@ internal class MuseScreen(
     }.getOrNull()
     /** One picture whole, or several as numbered tiles two across, so the owner can say "option 2". */
     private fun pictureGrid(files: List<java.io.File>, width: Int): android.graphics.Bitmap? {
-        val key = width.toString() + files.joinToString { it.name }
+        val listed = if (files.size > 12) files.take(12) else files // render cap: bounded decode and grid height
+        val key = width.toString() + listed.joinToString { it.name }
         gridCache.get(key)?.let { return it }
-        val columns = if (files.size == 1) 1 else 2; val gap = dp(6)
+        val columns = if (listed.size == 1) 1 else 2; val gap = dp(6)
         val tile = (width - gap * (columns - 1)) / columns
-        val pictures = files.map { decodePicture(it, tile) }
+        val pictures = listed.map { decodePicture(it, tile) }
         if (pictures.all { it == null } || width <= 0) return null
         val heights = pictures.map { p -> if (p == null) tile else if (columns == 1) (tile.toFloat() * p.height / p.width).toInt().coerceAtMost(tile * 2) else tile }
-        val rows = (files.size + columns - 1) / columns
+        val rows = (listed.size + columns - 1) / columns
         val rowHeight = if (columns == 1) heights[0] else tile
-        val grid = android.graphics.Bitmap.createBitmap(width, rows * rowHeight + gap * (rows - 1), android.graphics.Bitmap.Config.ARGB_8888)
+        val grid = runCatching { android.graphics.Bitmap.createBitmap(width, rows * rowHeight + gap * (rows - 1), android.graphics.Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
         val canvas = Canvas(grid); val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG); val clip = android.graphics.Path()
         pictures.forEachIndexed { index, p ->
             val left = (index % columns) * (tile + gap).toFloat(); val top = (index / columns) * (rowHeight + gap).toFloat()
@@ -1081,13 +1108,14 @@ internal class MuseScreen(
         fun style(size: Int, color: Int, bold: Boolean) { paint.textSize = dp(size).toFloat(); paint.color = color; paint.isFakeBoldText = bold; paint.textAlign = Paint.Align.LEFT }
         fun fit(text: String, room: Float) = android.text.TextUtils.ellipsize(text, android.text.TextPaint(paint), room, android.text.TextUtils.TruncateAt.END).toString()
         val thumb = dp(84); val gap = dp(12); val head = dp(74)
-        val card = android.graphics.Bitmap.createBitmap(width, head + rows.length() * (thumb + gap), android.graphics.Bitmap.Config.ARGB_8888)
+        val count = rows.length().coerceAtMost(8) // render cap: guards oversized rows kept by older history entries
+        val card = runCatching { android.graphics.Bitmap.createBitmap(width, head + count * (thumb + gap), android.graphics.Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
         val canvas = Canvas(card)
         style(13, soft, false); canvas.drawText(fit(data.optString("source"), width.toFloat()), 0f, dp(14).toFloat(), paint)
         style(18, ink, true); canvas.drawText(fit(data.optString("title"), width.toFloat()), 0f, dp(38).toFloat(), paint)
         style(14, soft, false); canvas.drawText(fit(data.optString("dates"), width.toFloat()), 0f, dp(58).toFloat(), paint)
         val clip = Path(); val box = RectF()
-        for (i in 0 until rows.length()) {
+        for (i in 0 until count) {
             val row = rows.optJSONObject(i) ?: continue
             val top = head + i * (thumb + gap)
             box.set(0f, top.toFloat(), thumb.toFloat(), (top + thumb).toFloat())
@@ -1367,6 +1395,9 @@ internal class MuseScreen(
             when {
                 indicator == Phase.LISTENING -> captionNote("") // the red listening badge says it
                 last == null -> captionNote("")
+                // The Charm's captions: the reply appears under the avatar a few lines at a time, in step
+                // with the voice. captionReply is idempotent per text, so renders don't restart it.
+                last.answer.isNotBlank() -> captionReply(last.answer)
                 else -> captionNote("")
             }
             if (locked && indicator != null) setLocked(false)
@@ -1514,6 +1545,10 @@ internal class MuseScreen(
         statusPill?.let { pill(canvas, it, y, null, 1f); y += dp(42) }
         if (now < notePillUntil) notePill?.let {
             pill(canvas, it, y, Color.rgb(255, 170, 60), ((notePillUntil - now) / 400f).coerceIn(0f, 1f)); y += dp(42); postInvalidateOnAnimation()
+        }
+        if (queuedNotesCount > 0 && page == 0 && !locked) {
+            val label = if (queuedNotesCount == 1) "1 voice note waiting" else "$queuedNotesCount voice notes waiting"
+            pill(canvas, label, y, Color.rgb(255, 170, 60), 1f); y += dp(42)
         }
         if (working && avatarPhase != Phase.LISTENING && page == 0) {
             // As on the Charm: a small tool mark and plain words over the Muse's lower body ("Working"); a named

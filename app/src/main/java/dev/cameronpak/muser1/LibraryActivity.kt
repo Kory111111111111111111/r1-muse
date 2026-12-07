@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.*
 import kotlinx.coroutines.*
@@ -24,6 +25,7 @@ class LibraryActivity : MuseActivity() {
     private var writing = false
     private var mode = 0
     private lateinit var list: LinearLayout
+    private lateinit var scroll: ScrollView
     private lateinit var search: EditText
     private lateinit var state: TextView
     private var recorder: VoiceRecorder? = null
@@ -60,7 +62,8 @@ class LibraryActivity : MuseActivity() {
         this.state=TextView(this).apply { textSize=12f; setTextColor(Color.LTGRAY); setPadding(dp(6),dp(5),dp(6),dp(5)) }
         root.addView(this.state)
         list=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
-        root.addView(ScrollView(this).apply { addView(list) },LinearLayout.LayoutParams(-1,0,1f))
+        scroll=ScrollView(this).apply { addView(list) }
+        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         root.addView(button(t("＋ 음성 메모", "＋ 音声メモ", "+ Voice memo")) { memoDialog() },LinearLayout.LayoutParams(-1,dp(48)))
         setContentView(root)
         search.addTextChangedListener(object:TextWatcher {
@@ -194,7 +197,7 @@ class LibraryActivity : MuseActivity() {
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),7); return }
         val config=(application as MuseApp).store.elevenLabs()
         if(config==null) { Toast.makeText(this,t("ElevenLabs 등록이 필요합니다", "ElevenLabsの設定が必要です", "Configure ElevenLabs first"),Toast.LENGTH_LONG).show(); return }
-        val d=MuseAlertDialogBuilder(this).setTitle(t("음성 메모 · 최대 20초", "音声メモ · 最大20秒", "Voice memo · up to 20s"))
+        val d=MuseAlertDialogBuilder(this).setTitle(t("음성 메모 · 최대 60초", "音声メモ · 最大60秒", "Voice memo · up to 60s"))
             .setMessage(t("녹음 후 ElevenLabs로 글자를 변환합니다. 확인 후 기기에 저장하며 Muse에는 보내지 않습니다.", "音声はElevenLabsで文字に変換します。確認後に端末へ保存し、Museには送りません。", "ElevenLabs transcribes the audio. Review and save text locally; nothing is sent to Muse."))
             .setNegativeButton(t("취소", "キャンセル", "Cancel"),null).setPositiveButton(t("녹음 시작", "録音開始", "Record"),null).create()
         fun finishCapture() {
@@ -228,6 +231,13 @@ class LibraryActivity : MuseActivity() {
         recorder?.finish(); recorder=null; memoJob?.cancel(); taskJob?.cancel(); taskConnection?.close(); taskConnection=null; dialog?.dismiss()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onPause()
+    }
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            if (event.action == KeyEvent.ACTION_DOWN) scroll.smoothScrollBy(0, (if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1) * dp(54))
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 }
