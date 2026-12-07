@@ -16,9 +16,11 @@ Before publishing anything, run `python3 scripts/check-public-tree.py`.
 
 ## Test Hooks
 
-A debug or shared build accepts hooks that show a state without a live conversation:
+A debug or shared build accepts hooks that show a state without a live conversation. To block unrelated apps on the
+device from firing them, pass the per-install key readable only over `adb shell run-as`:
 
-    adb shell "am start -n dev.cameronpak.muser1/.MainActivity --es r1_test <name>"
+    KEY=$(adb shell run-as dev.cameronpak.muser1 cat no_backup/test-hook-key)
+    adb shell "am start -n dev.cameronpak.muser1/.MainActivity --es r1_hook_key $KEY --es r1_test <name>"
 
 Names: `tumble`, `celebrate`, `wake`, `work` (`--es text` for the task name), `tray`, `options`, `rest`, `lock`,
 `pill`, `news`, `say` and `outside` (`--es text '...'`), `pics`, `cards`, `music`, `musiccard`, `bluetooth`, `apps`,

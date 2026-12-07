@@ -17,6 +17,7 @@ import android.view.accessibility.AccessibilityEvent
 class SideButtonService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val gesture = SideButtonGesture()
+    private val multiPress = SideButtonMultiPress()
     private val volumeKeys = mutableMapOf<Int, Long>()
     private val power by lazy { getSystemService(PowerManager::class.java) }
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
@@ -24,8 +25,13 @@ class SideButtonService : AccessibilityService() {
     private var pressedActivity: MainActivity? = null
     private var recordingActivity: MainActivity? = null
     private val locked get() = keyguard.isKeyguardLocked || keyguard.isDeviceLocked
+    private fun doubleTapAction() = getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getString("side_button_double_tap", "none") ?: "none"
+    private val doubleTapEnabled get() = doubleTapAction() != "none" && power.isInteractive && !locked
+    private val commitLock = Runnable {
+        if (multiPress.onTimeout(SystemClock.uptimeMillis())) executeLockTap()
+    }
     private val hold = Runnable {
-        handle(gesture.hold(SystemClock.uptimeMillis(), power.isInteractive && !locked))
+        handle(gesture.hold(SystemClock.uptimeMillis(), power.isInteractive && !locked), SystemClock.uptimeMillis())
     }
     private val screenChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -72,17 +78,21 @@ class SideButtonService : AccessibilityService() {
             return false
         }
         if (event.keyCode != KeyEvent.KEYCODE_PAIRING) return false
+        // Local addition: the Setup check probes this to tell a working key map from a missing one.
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) lastPairingKeyAt = SystemClock.uptimeMillis()
         if (!power.isInteractive) { cancelGesture(); return true }
         when (event.action) {
             KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0 && event.downTime > acceptAfter) {
+                handler.removeCallbacks(commitLock)
+                if (multiPress.onDown(event.downTime, doubleTapEnabled)) executeLockTap()
                 val activity = MainActivity.foreground
-                handle(gesture.down(event.downTime, !locked, activity?.hasPlayback == true))
+                handle(gesture.down(event.downTime, !locked, activity?.hasPlayback == true), event.downTime)
                 pressedActivity = activity
                 handler.removeCallbacks(hold)
                 handler.postAtTime(hold, event.downTime + SideButtonGesture.HOLD_MS)
             }
             KeyEvent.ACTION_UP -> if (gesture.downTime == event.downTime) {
-                handle(gesture.up(event.downTime, event.eventTime, event.isCanceled))
+                handle(gesture.up(event.downTime, event.eventTime, event.isCanceled), event.eventTime)
                 handler.removeCallbacks(hold)
                 pressedActivity = null
             }
@@ -95,24 +105,29 @@ class SideButtonService : AccessibilityService() {
         if (!gesture.canAdjustVolume || MainActivity.foreground !== activity ||
             !activity.hasWindowFocus() || !power.isInteractive || locked) return false
         handler.removeCallbacks(hold)
-        handle(gesture.wheel())
+        handle(gesture.wheel(), SystemClock.uptimeMillis())
         activity.adjustMediaVolume(direction)
         return true
     }
 
-    private fun handle(action: SideButtonGesture.Action) {
+    private fun handle(action: SideButtonGesture.Action, atTime: Long) {
         when (action) {
-            SideButtonGesture.Action.INTERRUPT -> MainActivity.foreground?.stopReplySpeech()
-            SideButtonGesture.Action.LOCK -> {
-                // Local change: in simple mode a tap rests or wakes the screen and keeps the connection.
-                if (MainActivity.foreground?.toggleRest() == true) return
-                // Local addition: the r1 has no Back key. Outside this app (Android settings and the like) a tap goes back.
-                if (MainActivity.foreground == null && !locked && performGlobalAction(GLOBAL_ACTION_BACK)) return
-                MainActivity.foreground?.prepareForLock()
-                if (!performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN))
-                    MainActivity.foreground?.sideButtonNotice("Couldn't lock Android. Check Side button controls in accessibility settings.")
+            SideButtonGesture.Action.INTERRUPT -> {
+                multiPress.reset()
+                handler.removeCallbacks(commitLock)
+                MainActivity.foreground?.stopReplySpeech()
+            }
+            SideButtonGesture.Action.LOCK -> when (multiPress.onAction(action, atTime, doubleTapEnabled)) {
+                SideButtonMultiPress.Outcome.RUN_NOW -> executeLockTap()
+                SideButtonMultiPress.Outcome.DELAY_LOCK -> {
+                    handler.removeCallbacks(commitLock)
+                    handler.postAtTime(commitLock, atTime + SideButtonMultiPress.DOUBLE_TAP_MS)
+                }
+                SideButtonMultiPress.Outcome.DOUBLE_TAP -> executeDoubleTap()
+                SideButtonMultiPress.Outcome.IGNORE -> Unit
             }
             SideButtonGesture.Action.HOLD -> {
+                multiPress.onAction(action, atTime, doubleTapEnabled)
                 val activity = pressedActivity
                 if (activity != null && MainActivity.foreground === activity) {
                     if (activity.beginSideButtonRecording()) recordingActivity = activity
@@ -126,13 +141,58 @@ class SideButtonService : AccessibilityService() {
                 }
             }
             SideButtonGesture.Action.FINISH, SideButtonGesture.Action.CANCEL -> {
+                multiPress.onAction(action, atTime, doubleTapEnabled)
                 val activity = recordingActivity
                 recordingActivity = null
                 activity?.finishSideButtonRecording(action == SideButtonGesture.Action.FINISH &&
                     power.isInteractive && !locked && MainActivity.foreground === activity)
             }
-            SideButtonGesture.Action.NONE -> Unit
+            SideButtonGesture.Action.NONE -> { multiPress.onAction(action, atTime, doubleTapEnabled) }
         }
+    }
+
+    private fun executeLockTap() {
+        // Local addition: Settings can reassign the tap (rest/lock, back outside the app, camera).
+        when (getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getString("side_button_tap", "lock")) {
+            "camera" -> if (power.isInteractive && !locked) {
+                cancelGesture()
+                MainActivity.cameraFromService = true // keep the Muse link alive across the camera, like in-app camera entries
+                startActivity(Intent(this, CameraActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            }
+            "back" -> if (MainActivity.foreground == null && !locked && performGlobalAction(GLOBAL_ACTION_BACK)) return
+        }
+        // Local change: in simple mode a tap rests or wakes the screen and keeps the connection.
+        if (MainActivity.foreground?.toggleRest() == true) return
+        // Local addition: the r1 has no Back key. Outside this app (Android settings and the like) a tap goes back.
+        if (MainActivity.foreground == null && !locked && performGlobalAction(GLOBAL_ACTION_BACK)) return
+        MainActivity.foreground?.prepareForLock()
+        if (!performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN))
+            MainActivity.foreground?.sideButtonNotice("Couldn't lock Android. Check Side button controls in accessibility settings.")
+    }
+
+    private fun executeDoubleTap() {
+        if (!power.isInteractive || locked) return
+        when (doubleTapAction()) {
+            "camera" -> {
+                MainActivity.cameraFromService = true
+                startActivity(Intent(this, CameraActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            "quiet" -> MainActivity.foreground?.toggleMuteFromService()
+            "notes" -> openHomeWithShortcut("notes")
+            "tray" -> openHomeWithShortcut("tray")
+        }
+    }
+
+    private fun openHomeWithShortcut(shortcut: String) {
+        val home = MainActivity.foreground
+        if (home != null) { home.runShortcut(shortcut); return }
+        MainActivity.pendingShortcut = shortcut
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_HOME)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
     }
 
     internal fun activityPaused(activity: MainActivity) {
@@ -145,7 +205,9 @@ class SideButtonService : AccessibilityService() {
 
     private fun cancelGesture() {
         handler.removeCallbacks(hold)
-        handle(gesture.cancel())
+        handler.removeCallbacks(commitLock)
+        multiPress.reset()
+        handle(gesture.cancel(), SystemClock.uptimeMillis())
         pressedActivity = null
     }
 
@@ -153,11 +215,13 @@ class SideButtonService : AccessibilityService() {
     override fun onInterrupt() { cancelGesture() }
     override fun onUnbind(intent: Intent?): Boolean {
         cancelGesture()
+        handler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
     override fun onDestroy() {
         cancelGesture()
+        handler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         unregisterReceiver(screenChanges)
         super.onDestroy()
@@ -165,6 +229,10 @@ class SideButtonService : AccessibilityService() {
 
     companion object {
         internal var instance: SideButtonService? = null
+            private set
+
+        /** Uptime of the last side-button press that reached this service; 0 means none has. */
+        internal var lastPairingKeyAt: Long = 0
             private set
 
         internal fun powerMenuService(context: Context): SideButtonService? {

@@ -11,10 +11,17 @@ internal class ReplyTracker(
     /**
      * Local addition: a finished Muse message that is not a reply to this gadget's own turn:
      * something Muse sent on its own, or its answer to a message typed on the phone or the web.
-     * `unprompted` is true when it answers nothing at all.
+     * `parent` is the message id this one answers ("reply_to_message_id"), blank when it answers nothing —
+     * the caller uses it to speak only about turns this device opened.
      */
-    var onOutside: (id: String, text: String, unprompted: Boolean) -> Unit = { _, _, _ -> }
+    var onOutside: (id: String, text: String, parent: String, messageSeq: Long) -> Unit = { _, _, _, _ -> }
+    /** Local addition: every user question visible on this account's stream, with its message id and chat
+     *  sequence. The caller compares against its own acknowledged ids to notice questions asked on another
+     *  surface, and matches the chat sequence to tell that conversation's answer from proactive news. */
+    var onUserMessage: (id: String, seq: Long) -> Unit = { _, _ -> }
     var log: (String) -> Unit = {}
+    /** True when the id belongs to a message this gadget sent or a reply to it. */
+    fun isOwn(id: String): Boolean = id in userIds || id in messageIds
     /** Local addition: pictures Muse puts in the chat (a `delta.presentation` of kind `image_options`): file paths on the Muse's machine. */
     var onImages: (id: String, paths: List<String>) -> Unit = { _, _ -> }
     private val imagesSeen = mutableSetOf<String>()
@@ -106,7 +113,8 @@ internal class ReplyTracker(
         val parent = payload.optString("reply_to_message_id").ifBlank { payload.optString("parent_message_id") }
         // Field names only, to learn what Muse sends; never the content.
         log("outside message: event=$event unprompted=${parent.isBlank()} chars=${text.length} keys=" + payload.keys().asSequence().toList())
-        if (text.isNotBlank()) onOutside(id, text, parent.isBlank())
+        val messageSeq = payload.optLong("message_seq", 0L)
+        if (text.isNotBlank()) onOutside(id, text, parent, messageSeq)
     }
     private var active = false
     private var acked = false
@@ -156,7 +164,7 @@ internal class ReplyTracker(
             log("ev " + json.optString("event") + " seq=$seq id=" + (p?.optString("message_id")?.ifBlank { p.optString("id") }?.takeLast(6) ?: "") +
                 " parent=" + (p?.optString("reply_to_message_id")?.ifBlank { p.optString("parent_message_id") }?.takeLast(6) ?: "") +
                 " text=" + (p?.optString("text")?.length ?: 0) + " keys=" + (p?.keys()?.asSequence()?.toList() ?: emptyList<String>()) +
-                " flags=" + listOf("display_text_ready", "status", "state", "phase", "is_final", "final", "done", "kind", "type", "stop_reason", "activity_code", "active_subagent_count", "task_id", "message_seq").mapNotNull { k -> p?.opt(k)?.takeIf { it !is JSONObject && it !is org.json.JSONArray }?.let { "$k=" + it.toString().take(40) } })
+                " flags=" + listOf("display_text_ready", "status", "state", "phase", "is_final", "final", "done", "kind", "type", "stop_reason", "activity_code", "active_subagent_count", "task_id", "message_seq", "transcript_surface", "role", "visibility").mapNotNull { k -> p?.opt(k)?.takeIf { it !is JSONObject && it !is org.json.JSONArray }?.let { "$k=" + it.toString().take(40) } })
         }
         if (json.optString("event") == "delta.presentation") {
             val p = json.optJSONObject("payload") ?: return
@@ -175,6 +183,13 @@ internal class ReplyTracker(
                 .filter { it.isNotBlank() && it != "null" }.distinct()
             if (id.isNotBlank() && paths.isNotEmpty() && imagesSeen.add(id)) onImages(id, paths)
             return
+        }
+        // Local addition: user questions are surfaced on every path (the stream is inactive between turns,
+        // and events arriving then route to outside(), which ignores message.user) so the caller can tell
+        // when a conversation was started on another surface.
+        if (json.optString("event") == "message.user") json.optJSONObject("payload")?.let { p ->
+            val id = p.optString("message_id").ifBlank { p.optString("id") }
+            if (id.isNotBlank()) onUserMessage(id, seq)
         }
         if (!active) { outside(json); return }
         if (!acked) {

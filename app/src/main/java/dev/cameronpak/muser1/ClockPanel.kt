@@ -17,6 +17,7 @@ import java.time.format.DateTimeFormatter
 internal class ClockPanel(private val host:Activity,private val close:()->Unit):android.view.ContextThemeWrapper(host,R.style.Theme_Muse){
     val view:LinearLayout
     private lateinit var content:LinearLayout
+    private lateinit var scroll:ScrollView
     private lateinit var footer:LinearLayout
     private val handler=Handler(Looper.getMainLooper())
     private var signature=""
@@ -34,8 +35,9 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(Color.rgb(10,13,11));setPadding(dp(12),dp(16),dp(12),dp(12))}
         root.addView(button(t("‹ 대화로","‹ 会話へ","‹ Conversation")){if(editing)showList()else close()},LinearLayout.LayoutParams(-1,dp(40)))
         root.addView(label(t("알람 · 타이머","アラーム・タイマー","Alarms · timers"),20f))
-        val scroll=ScrollView(this);content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};scroll.addView(content);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));footer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};root.addView(footer,LinearLayout.LayoutParams(-1,-2));view=root
+        scroll=ScrollView(this);content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};scroll.addView(content);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));footer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};root.addView(footer,LinearLayout.LayoutParams(-1,-2));view=root
     }
+    fun scrollBy(direction:Int){if(::scroll.isInitialized)scroll.smoothScrollBy(0,direction*dp(54))}
     fun resume(){signature="";handler.removeCallbacks(ticker);handler.post(ticker)
         if(LocalClock.exact(this)&&getSystemService(NotificationManager::class.java).areNotificationsEnabled())pendingPermission?.let{pendingPermission=null;handler.post{confirm(it)}}
     }
