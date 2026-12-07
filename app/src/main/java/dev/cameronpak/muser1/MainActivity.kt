@@ -98,6 +98,8 @@ class MainActivity : MuseActivity() {
     private var quickDialog: AlertDialog? = null
     private lateinit var quietButton: android.widget.ImageButton
     private lateinit var quickButton: Button
+    private lateinit var cameraButton: android.widget.ImageButton
+    private lateinit var keyboardButton: android.widget.ImageButton
     private lateinit var settingsButton: android.widget.ImageButton
     private var settingsDialog:MuseSettingsDialog?=null
     private var returnToSettings=false
@@ -185,7 +187,7 @@ class MainActivity : MuseActivity() {
     }
     /** Side-button tap in simple mode: screen off. The connection is kept; any press wakes it. */
     private var bluetoothPage: BluetoothPage? = null
-    private fun bluetooth(): BluetoothPage = bluetoothPage ?: BluetoothPage(this, AvatarSync.accentBright(this), { screen.hideOverlay() },
+    private fun bluetooth(): BluetoothPage = bluetoothPage ?: BluetoothPage(this, MuseTheme.accentBright(this), { screen.hideOverlay() },
         { requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT, android.Manifest.permission.BLUETOOTH_SCAN), 77) },
         { leftForCamera = true; startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
         { text -> android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show() }).also { bluetoothPage = it }
@@ -194,7 +196,7 @@ class MainActivity : MuseActivity() {
         val apps = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .filter { it.activityInfo.packageName != packageName }.distinctBy { it.activityInfo.packageName }
             .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }.sortedBy { it.first.lowercase() }
-        screen.showOverlay(SettingsPanel(this, AvatarSync.accentBright(this), {
+        screen.showOverlay(SettingsPanel(this, MuseTheme.accentBright(this), {
             if (apps.isEmpty()) listOf(SettingsRow("Apps", "No apps found") {}) else apps.map { (label, name) -> SettingsRow("Apps", label, { "\u203A" }) {
                 packageManager.getLaunchIntentForPackage(name)?.let { leftForCamera = true; runCatching { startActivity(it) } } } }
         }, { screen.hideOverlay() }, "Apps"))
@@ -274,7 +276,7 @@ class MainActivity : MuseActivity() {
         } else UiText.text(this,"배터리","バッテリー","Battery")
         batteryStatus.text = "$state · ${batteryPercent}%"
         batteryStatus.contentDescription = UiText.text(this,"배터리","バッテリー","Battery") + " ${batteryPercent}% · $state"
-        batteryStatus.setTextColor(if (!charging && batteryPercent <= 20) android.graphics.Color.rgb(255,164,99) else android.graphics.Color.rgb(165,173,168))
+        batteryStatus.setTextColor(if (!charging && batteryPercent <= 20) MuseTheme.accentBright(this) else MuseTheme.inkMuted)
     }
     private var lastInteraction = android.os.SystemClock.elapsedRealtime()
     /** Local addition: one avatar, the camera and the side button; everything else from the fork is hidden. */
@@ -408,7 +410,7 @@ class MainActivity : MuseActivity() {
             languagePreferences.getBoolean("interpreting", false),
             InputLanguage.entries.firstOrNull { it.name == languagePreferences.getString("input", "AUTO") } ?: InputLanguage.AUTO,
             InputLanguage.entries.firstOrNull { it.name == languagePreferences.getString("target", "JAPANESE") && it != InputLanguage.AUTO } ?: InputLanguage.JAPANESE)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(android.graphics.Color.BLACK) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(MuseTheme.background) }
         fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
         fun button(label: String = "", action: () -> Unit) = Button(this).apply {
             text = label; textSize = 12f; isAllCaps = false; minWidth = 0; minimumWidth = 0
@@ -458,11 +460,11 @@ class MainActivity : MuseActivity() {
             includeFontPadding=false; maxLines=2
             minHeight=dp(40);minimumHeight=dp(40)
             setPadding(dp(12),dp(6),dp(12),dp(6))
-            setTextColor(android.graphics.Color.rgb(242,233,221))
+            setTextColor(MuseTheme.ink)
             background=android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius=dp(12).toFloat()
-                setColor(android.graphics.Color.rgb(23,24,23))
-                setStroke(dp(1),android.graphics.Color.rgb(55,56,54))
+                setColor(MuseTheme.panel)
+                setStroke(dp(1), MuseTheme.panelStroke)
             }
         }
         funStatus.setOnClickListener { if(!recording) { stopContinuous(false); if(funModes.mode=="practice")showPracticeControls() else showHunt() } }
@@ -474,30 +476,20 @@ class MainActivity : MuseActivity() {
             minWidth = 0; minimumWidth = 0; minHeight = dp(40); minimumHeight = dp(40)
             setPadding(dp(8), dp(5), dp(8), dp(5))
             elevation = 0f; stateListAnimator = null
-            setTextColor(android.graphics.Color.rgb(255, 164, 99))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(android.graphics.Color.rgb(29, 28, 25))
-                setStroke(dp(1), android.graphics.Color.rgb(65, 54, 43))
-            }
             visibility = View.GONE
             setOnClickListener { stopContinuous(false); showClockPanel() }
         }
         root.addView(clockStatus, LinearLayout.LayoutParams(-1, -2).apply {
             leftMargin = dp(16); rightMargin = dp(16); bottomMargin = dp(2)
         })
+        paintClockStatus()
         val cameraBar = android.widget.FrameLayout(this)
-        val cameraButton = android.widget.ImageButton(this).apply {
+        cameraButton = android.widget.ImageButton(this).apply {
             setImageResource(R.drawable.ic_camera)
             scaleType = android.widget.ImageView.ScaleType.CENTER
             contentDescription = UiText.text(this@MainActivity, "카메라 열기", "カメラを開く", "Open camera")
             minimumWidth = 0; minimumHeight = 0
             setPadding(0, 0, 0, 0); elevation = 0f; stateListAnimator = null
-            val circle = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(android.graphics.Color.rgb(255,139,66))
-            }
-            background = android.graphics.drawable.InsetDrawable(circle, dp(8))
             setOnClickListener {
                 stopContinuous(false); finishRecording(false); speech.stop()
                 leftForCamera = true // keep the Muse connection while the camera is open
@@ -505,28 +497,23 @@ class MainActivity : MuseActivity() {
             }
         }
         cameraBar.addView(cameraButton, android.widget.FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START).apply { leftMargin = dp(12) })
-        val keyboardButton = android.widget.ImageButton(this).apply {
+        paintRoundButton(cameraButton)
+        keyboardButton = android.widget.ImageButton(this).apply {
             setImageResource(R.drawable.ic_keyboard)
             contentDescription = UiText.text(this@MainActivity, "글로 대화", "文字で会話", "Type a message")
             setPadding(0, 0, 0, 0); minimumWidth = 0; minimumHeight = 0
             elevation = 0f; stateListAnimator = null
-            val circle = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(android.graphics.Color.rgb(255,139,66))
-            }
-            background = android.graphics.drawable.InsetDrawable(circle, dp(8))
             setOnClickListener { showComposer() }
         }
         cameraBar.addView(keyboardButton, android.widget.FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START).apply { leftMargin = dp(60) })
+        paintRoundButton(keyboardButton)
         settingsButton=android.widget.ImageButton(this).apply {
             setImageResource(R.drawable.ic_settings);contentDescription=funText("설정","設定","Settings")
             minimumWidth=0;minimumHeight=0;setPadding(0,0,0,0);elevation=0f;stateListAnimator=null
-            background=android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply {
-                shape=android.graphics.drawable.GradientDrawable.OVAL;setColor(android.graphics.Color.rgb(255,139,66))
-            },dp(8))
             setOnClickListener { showSettingsMenu() }
         }
         cameraBar.addView(settingsButton,android.widget.FrameLayout.LayoutParams(dp(48),dp(48),android.view.Gravity.END).apply{rightMargin=dp(12)})
+        paintRoundButton(settingsButton)
         quietMode = getSharedPreferences("reply_options", MODE_PRIVATE).getBoolean("quiet", false)
         quickButton = Button(this).apply {
             textSize = 12f; isAllCaps = false; minWidth = 0; minimumWidth = 0
@@ -562,7 +549,7 @@ class MainActivity : MuseActivity() {
                             val was = AvatarSync.chosenColor(this)
                             ui.edit().apply { if (picked == null) remove("theme_colour") else putInt("theme_colour", picked) }.apply()
                             screen.hideOverlay()
-                            if (picked != was) recreate()      // the colour is built into every page: rebuild them
+                            if (picked != was) applyTheme()
                         }) },
                     SettingsRow("Appearance", "Screen timeout", { screenTimeoutLabel() }) {
                         val steps = intArrayOf(30, 60, 120, 300, 0); val at = steps.indexOf(ui.getInt("screen_timeout", 120))
@@ -633,16 +620,46 @@ class MainActivity : MuseActivity() {
         return token
     }
 
+    /** Re-derive the home surfaces from the Muse's colour without rebuilding the activity. */
+    private fun applyTheme() {
+        screen.applyTheme()
+        paintClockStatus()
+        if (::cameraButton.isInitialized) paintRoundButton(cameraButton)
+        if (::keyboardButton.isInitialized) paintRoundButton(keyboardButton)
+        if (::settingsButton.isInitialized) paintRoundButton(settingsButton)
+        refreshBatteryStatus()
+        refreshQuickControls()
+        if (hasConversation) renderConversation()
+    }
+
+    private fun paintRoundButton(button: android.widget.ImageButton) {
+        val circle = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(MuseTheme.accentBright(this@MainActivity))
+        }
+        button.background = android.graphics.drawable.InsetDrawable(circle, (8 * resources.displayMetrics.density).toInt())
+    }
+
+    private fun paintClockStatus() {
+        if (!::clockStatus.isInitialized) return
+        clockStatus.setTextColor(MuseTheme.accentBright(this))
+        clockStatus.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = (12 * resources.displayMetrics.density).toFloat()
+            setColor(MuseTheme.panel)
+            setStroke((1 * resources.displayMetrics.density).toInt(), MuseTheme.panelStroke)
+        }
+    }
+
     private fun paintButton(button: Button, selected: Boolean) {
-        val orange = android.graphics.Color.rgb(255,139,66)
+        val accent = MuseTheme.accentBright(this)
         val body = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = 100f
-            setColor(if (selected) orange else android.graphics.Color.rgb(23,24,23))
-            setStroke(1, if (selected) orange else android.graphics.Color.rgb(55,56,54))
+            setColor(if (selected) accent else MuseTheme.panel)
+            setStroke(1, if (selected) accent else MuseTheme.panelStroke)
         }
         val inset = (8 * resources.displayMetrics.density).toInt()
         button.background = android.graphics.drawable.InsetDrawable(body, 3, inset, 3, inset)
-        button.setTextColor(if (selected) android.graphics.Color.BLACK else android.graphics.Color.rgb(242,233,221))
+        button.setTextColor(if (selected) MuseTheme.onAccent(accent) else MuseTheme.ink)
         button.alpha = if (button.isEnabled) 1f else .45f
     }
 
@@ -651,16 +668,16 @@ class MainActivity : MuseActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 12, 16, 12)
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(android.graphics.Color.rgb(23,24,23)); cornerRadius = 20f; setStroke(1, android.graphics.Color.DKGRAY)
+                setColor(MuseTheme.panel); cornerRadius = 20f; setStroke(1, MuseTheme.panelStroke)
             }
         }
-        content.addView(TextView(this).apply { text = tr("표시 언어"); textSize = 12f; setTextColor(android.graphics.Color.LTGRAY); setPadding(12, 8, 12, 10) })
+        content.addView(TextView(this).apply { text = tr("표시 언어"); textSize = 12f; setTextColor(MuseTheme.inkMuted); setPadding(12, 8, 12, 10) })
         val selected = UiText.language(this)
         for (language in DisplayLanguage.entries) {
             content.addView(TextView(this).apply {
                 text = "${language.flag}  ${language.label}" + if (selected == language) "  ✓" else ""
                 textSize = 16f; gravity = android.view.Gravity.CENTER_VERTICAL
-                setTextColor(if (selected == language) android.graphics.Color.rgb(255,139,66) else android.graphics.Color.WHITE)
+                setTextColor(if (selected == language) MuseTheme.accentBright(this@MainActivity) else MuseTheme.ink)
                 setPadding(12, 0, 12, 0)
                 contentDescription = language.label
                 setOnClickListener {
@@ -685,12 +702,12 @@ class MainActivity : MuseActivity() {
         quickButton.contentDescription=quickButton.text
         paintButton(quickButton,stopControlVisible)
         quietButton.setImageResource(if (quietMode) R.drawable.ic_quiet else R.drawable.ic_speaker)
-        quietButton.imageTintList=android.content.res.ColorStateList.valueOf(if(quietMode)android.graphics.Color.rgb(162,154,142)else android.graphics.Color.BLACK)
+        quietButton.imageTintList=android.content.res.ColorStateList.valueOf(if(quietMode)MuseTheme.inkMuted else MuseTheme.onAccent(MuseTheme.accentBright(this)))
         quietButton.contentDescription = UiText.text(this, if (quietMode) "음성 OFF: 눌러서 켜기" else "음성 ON: 눌러서 끄기", if (quietMode) "音声 OFF: タップしてオン" else "音声 ON: タップしてオフ", if (quietMode) "Voice OFF: tap to enable" else "Voice ON: tap to disable")
         val circle = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.OVAL
-            setColor(if (!quietMode) android.graphics.Color.rgb(255,139,66) else android.graphics.Color.rgb(23,24,23))
-            setStroke(1, android.graphics.Color.rgb(55,56,54))
+            setColor(if (!quietMode) MuseTheme.accentBright(this@MainActivity) else MuseTheme.panel)
+            setStroke(1, MuseTheme.panelStroke)
         }
         quietButton.background = android.graphics.drawable.InsetDrawable(circle, (8 * resources.displayMetrics.density).toInt())
     }
@@ -1197,7 +1214,7 @@ class MainActivity : MuseActivity() {
         val turn = ConversationTurn()
         turn.replies[id] = text
         history.add(turn); historyStore.save(history)
-        if (proactive) screen.nextTag = "NEW FROM MUSE"; screen.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        if (proactive) screen.nextTag = "NEW FROM MUSE"; MuseTheme.haptic(screen, MuseTheme.Haptic.WARN)
         renderConversation()
         if (simpleMode && text.length > LONG_ANSWER) screen.post { screen.openAnswer() }
         if (museVoice && !quietMode) { replySpeechStopped = false; museVoiceSpoken.add(id); speakInMuseVoice(id, text) }
@@ -1289,7 +1306,7 @@ class MainActivity : MuseActivity() {
         scope.launch {
             val picture = cardPicture()
             if (isFinishing || isDestroyed) return@launch
-            screen.showOverlay(AnswerCard(this@MainActivity, kind, params, AvatarSync.accentBright(this@MainActivity), picture) { screen.hideOverlay() })
+            screen.showOverlay(AnswerCard(this@MainActivity, kind, params, MuseTheme.accentBright(this@MainActivity), picture) { screen.hideOverlay() })
         }
     }
     private fun museClock(link: MuseConnection, requestId: String, command: String, params: org.json.JSONObject) {

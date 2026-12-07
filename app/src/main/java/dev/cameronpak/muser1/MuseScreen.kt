@@ -41,7 +41,7 @@ internal class MuseScreen(
         if (!simple) return
         message.gravity = Gravity.CENTER_HORIZONTAL
         message.setPadding(dp(20), dp(54), dp(20), dp(15))
-        message.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        message.typeface = MuseTheme.sans
         scroll.setPadding(dp(8), 0, dp(8), (min(resources.displayMetrics.widthPixels * .32f, resources.displayMetrics.heightPixels * .25f)).toInt() + dp(4))
     }
     // The conversation opens by itself when words arrive and gives the screen back to the Muse afterwards.
@@ -51,11 +51,11 @@ internal class MuseScreen(
         hideOverlay(); closeTray(); overlay = view; addView(view, indexOfChild(volume)); requestLayout()
         // Pages rise into place with a small settle, as the Charm's do.
         view.alpha = 0f; view.translationY = dp(46).toFloat(); view.scaleX = .96f; view.scaleY = .96f
-        view.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).start()
+        view.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(MuseTheme.Motion.BASE.toLong()).setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).start()
     }
     private fun rise(view: View) {
         view.animate().cancel(); view.alpha = 0f; view.translationY = dp(46).toFloat()
-        view.animate().alpha(1f).translationY(0f).setDuration(240).setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
+        view.animate().alpha(1f).translationY(0f).setDuration(MuseTheme.Motion.BASE.toLong()).setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
     }
     fun hideOverlay() { overlay?.let { removeView(it) }; overlay = null; musicCard = null }
     /** What is playing on the device; drives the small now-playing pill and the player card. */
@@ -101,12 +101,12 @@ internal class MuseScreen(
             pillPaint.color = c[0]; canvas.drawCircle(cx - dp(3), cy + dp(5), dp(5).toFloat(), pillPaint)
             canvas.drawRect(cx + dp(1), cy - dp(9), cx + dp(4), cy + dp(5), pillPaint)
         }
-        pillText.typeface = Typeface.MONOSPACE; pillText.letterSpacing = .14f; pillText.textSize = dp(14).toFloat(); pillText.color = c[2]; pillText.alpha = 255
+        pillText.typeface = MuseTheme.mono; pillText.letterSpacing = .14f; pillText.textSize = dp(14).toFloat(); pillText.color = c[2]; pillText.alpha = 255
         canvas.save(); canvas.clipRect(left + h, top, left + w - dp(16), top + h)
         canvas.drawText(music.title.uppercase(), left + h + dp(4), top + dp(25), pillText)
         pillText.alpha = 140; canvas.drawText(music.artist.uppercase(), left + h + dp(4), top + dp(45), pillText)
         canvas.restore()
-        pillText.alpha = 255; pillText.letterSpacing = 0f; pillText.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); pillText.color = Color.WHITE
+        pillText.alpha = 255; pillText.letterSpacing = 0f; pillText.typeface = MuseTheme.sans; pillText.color = MuseTheme.ink
     }
     private var locked = false
     val isLocked get() = locked
@@ -118,7 +118,7 @@ internal class MuseScreen(
         if (tumbleStart == 0L) for (view in listOf<View>(avatarVideo, avatar)) {
             view.animate().cancel()
             view.animate().scaleX(if (on) .62f else 1f).scaleY(if (on) .62f else 1f).alpha(if (on) .72f else 1f)
-                .setDuration(320).setInterpolator(DecelerateInterpolator()).start()
+                .setDuration(MuseTheme.Motion.SLOW.toLong()).setInterpolator(DecelerateInterpolator()).start()
         }
         invalidate()
     }
@@ -149,7 +149,7 @@ internal class MuseScreen(
         val show = page != -1 || atBottom()
         if (show == avatarShown) return
         avatarShown = show
-        for (view in listOf<View>(avatar, avatarVideo)) { view.animate().cancel(); view.animate().alpha(if (show) 1f else 0f).setDuration(160).start() }
+        for (view in listOf<View>(avatar, avatarVideo)) { view.animate().cancel(); view.animate().alpha(if (show) 1f else 0f).setDuration(MuseTheme.Motion.QUICK.toLong()).start() }
     }
     private var avatarShown = true
     private var lastPet = 0L
@@ -160,14 +160,14 @@ internal class MuseScreen(
     // Local addition, simple mode only: the avatar keeps the screen and the reply appears as short
     // captions under it, a few lines at a time. The whole conversation is one swipe to the right.
     private val caption = TextView(context).apply {
-        textSize = 21f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = 21f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
+        typeface = MuseTheme.sans
         maxLines = 4; ellipsize = android.text.TextUtils.TruncateAt.END
         setLineSpacing(0f, 1.08f); includeFontPadding = false; visibility = View.GONE
     }
     /** The small capital label above the text, as on the Charm ("PRICE UPDATE", "ON MONDAY"). */
     private val captionLabel = TextView(context).apply {
-        textSize = 11f; typeface = Typeface.MONOSPACE; letterSpacing = .18f; isAllCaps = true
+        textSize = 11f; typeface = MuseTheme.mono; letterSpacing = .18f; isAllCaps = true
         includeFontPadding = false; gravity = Gravity.CENTER; visibility = View.GONE
         setPadding(dp(9), dp(4), dp(9), dp(4))
     }
@@ -175,13 +175,12 @@ internal class MuseScreen(
     /** The label for the next new reply, e.g. for a message Muse sends on its own. Used once. */
     var nextTag: String? = null
     private fun styleLabel(tag: String) {
-        val accent = if (tag == "YOU SAID") Color.rgb(120, 124, 132) else AvatarSync.themeColor(context)
+        val accent = if (tag == "YOU SAID") MuseTheme.inkMuted else themeAccent
         captionLabel.text = tag
-        captionLabel.setTextColor(Color.rgb((Color.red(accent) + 255) / 2 + 20, (Color.green(accent) + 255) / 2 + 20, (Color.blue(accent) + 255) / 2 + 20).let {
-            Color.rgb(Color.red(it).coerceAtMost(255), Color.green(it).coerceAtMost(255), Color.blue(it).coerceAtMost(255)) })
+        captionLabel.setTextColor(MuseTheme.labelInk(accent))
         captionLabel.background = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = dp(5).toFloat()
-            setColor(Color.rgb(Color.red(accent) * 6 / 10, Color.green(accent) * 6 / 10, Color.blue(accent) * 6 / 10))
+            setColor(MuseTheme.labelFill(accent))
         }
     }
     /** 0 = the Muse fills the screen; 1 = it has moved down to make room for text. */
@@ -192,7 +191,7 @@ internal class MuseScreen(
         pushAnimator?.cancel()
         if (!isLaidOut) { push = target; requestLayout(); return }
         pushAnimator = ValueAnimator.ofFloat(push, target).apply {
-            duration = 320; interpolator = DecelerateInterpolator()
+            duration = MuseTheme.Motion.SLOW.toLong(); interpolator = DecelerateInterpolator()
             addUpdateListener { push = it.animatedValue as Float; requestLayout() }
             start()
         }
@@ -206,39 +205,39 @@ internal class MuseScreen(
         orientation = android.widget.LinearLayout.VERTICAL; visibility = View.GONE
         setPadding(dp(18), dp(44), dp(18), dp(16))
         background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.TRANSPARENT, Color.argb(225, 0, 0, 0), Color.BLACK))
+            intArrayOf(Color.TRANSPARENT, MuseTheme.alpha(MuseTheme.background, 225), MuseTheme.background))
     }
     val hasOptions get() = optionsBox.visibility == View.VISIBLE
     fun showOptions(labels: List<String>, onPick: (Int) -> Unit) {
         if (!simple) return
         closeTray()
         optionsBox.removeAllViews()
-        val accent = AvatarSync.accentBright(context)
+        val accent = themeAccentBright
         labels.take(8).forEachIndexed { index, label ->
             val pill = TextView(context).apply {
-                text = label; textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                text = label; textSize = 16f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
+                typeface = MuseTheme.sans
                 maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(dp(14), dp(11), dp(14), dp(11))
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat(); setColor(Color.argb(215, 18, 18, 22)); setStroke(dp(2), accent)
+                    cornerRadius = dp(16).toFloat(); setColor(MuseTheme.alpha(MuseTheme.panel, 215)); setStroke(dp(2), accent)
                 }
                 setOnClickListener {
-                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
                     hideOptions(); onPick(index)
                 }
                 alpha = 0f; translationY = dp(14).toFloat()
             }
             optionsBox.addView(pill, android.widget.LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-            pill.animate().alpha(1f).translationY(0f).setStartDelay(120L + index * 70L).setDuration(260)
+            pill.animate().alpha(1f).translationY(0f).setStartDelay(120L + index * 70L).setDuration(MuseTheme.Motion.BASE.toLong())
                 .setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
         }
         // A way out: the owner may not want to answer. Also a swipe down, or just talking.
         val skip = TextView(context).apply {
-            text = "✕  Not now"; textSize = 13f; setTextColor(Color.rgb(190, 190, 198)); gravity = Gravity.CENTER
+            text = "✕  Not now"; textSize = 13f; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER
             setPadding(dp(18), dp(8), dp(18), dp(8))
-            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(Color.argb(215, 34, 34, 40)) }
-            setOnClickListener { performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); hideOptions() }
+            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(MuseTheme.alpha(MuseTheme.panelStroke, 215)) }
+            setOnClickListener { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); hideOptions() }
         }
         optionsBox.addView(skip, android.widget.LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10); gravity = Gravity.CENTER_HORIZONTAL })
         optionsBox.visibility = if (page == 0) View.VISIBLE else View.GONE
@@ -251,7 +250,7 @@ internal class MuseScreen(
     var isSoundOn: () -> Boolean = { true }
     // Pages, as on Meta's gadget firmware: conversation | Muse | toys.
     private var page = 0
-    private val toys by lazy { Toys(context, AvatarSync.themeColor(context)).also {
+    private val toys by lazy { Toys(context, themeAccent).also {
         it.onBack = { setPage(0) }; it.onCamera = { setPage(0); onCamera() }; it.onSound = { onToggleSound() }
         it.soundOn = { isSoundOn() }; it.onControls = { onControls() }; it.visibility = View.GONE } }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -273,7 +272,7 @@ internal class MuseScreen(
     private val markdownLink = Regex("""\[([^\]\n]{1,80})]\((https?://[^)\s]+)\)""")
     private val bareLink = Regex("""https?://[^\s)\]>]+""")
     private var linkDownX = 0f; private var linkDownY = 0f; private var linkDownAt = 0L
-    private val settingsPanel by lazy { SettingsPanel(context, AvatarSync.accentBright(context), { settingsRows() }, { setPage(0) }).also { it.visibility = View.GONE } }
+    private val settingsPanel by lazy { SettingsPanel(context, themeAccentBright, { settingsRows() }, { setPage(0) }).also { it.visibility = View.GONE } }
     private val voiceNotes by lazy { VoiceNotes(context).also { voiceNotesReady = true; it.onBack = { setPage(0) }; it.onDone = { wav -> setPage(0); onVoiceNote(wav) }; it.onDiscardQueued = { onDiscardQueuedNotes() }; it.queuedCount = queuedNotesCount; it.visibility = View.GONE } }
     private var readerOpen = false
     private var hasHistoryNow = false
@@ -310,7 +309,7 @@ internal class MuseScreen(
             for (view in listOf<View>(captionLabel, caption)) {
                 view.animate().cancel()
                 view.alpha = 0f; view.translationY = -dp(8).toFloat()
-                view.animate().alpha(1f).translationY(0f).setDuration(240).setInterpolator(DecelerateInterpolator()).start()
+                view.animate().alpha(1f).translationY(0f).setDuration(MuseTheme.Motion.BASE.toLong()).setInterpolator(DecelerateInterpolator()).start()
             }
         }
     }
@@ -414,7 +413,7 @@ internal class MuseScreen(
         for (view in listOf<View>(avatar, avatarVideo)) { view.animate().cancel(); view.alpha = 1f }
         avatarShown = true
         if (readerOpen) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
         requestLayout(); invalidate()
         updateLatestButton()
     }
@@ -515,7 +514,7 @@ internal class MuseScreen(
                 if (wantInverted == inverted) {              // turned back before it let go
                     tumbleStart = 0L
                     for (view in listOf<View>(avatarVideo, avatar)) view.animate().rotation(0f).translationX(0f).translationY(0f)
-                        .scaleX(1f).scaleY(1f).setDuration(220).start()
+                        .scaleX(1f).scaleY(1f).setDuration(MuseTheme.Motion.EXIT.toLong()).start()
                     return
                 }
                 val settle = 1f - Math.exp(-t / 180.0).toFloat()
@@ -528,7 +527,7 @@ internal class MuseScreen(
                 val target = edge + rest(side * 90f, 1f, 1f, size) - centre
                 pose(turn, side * size * mid * u, sag + (target - sag) * u * u, 1f - .02f * (1 - u), 1f + .04f * (1 - u))
             } else if (t < hang + fall + land + lie) {
-                if (!tumbleHit) { tumbleHit = true; performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
+                if (!tumbleHit) { tumbleHit = true; MuseTheme.haptic(this@MuseScreen, MuseTheme.Haptic.WARN) }
                 val v = (t - hang - fall) / land
                 val ring = Math.exp(-4.0 * v).toFloat() * Math.sin(v * 9.4).toFloat()
                 val breath = if (v > 1f) .012f * Math.sin((v - 1f) * 3.0).toFloat() else 0f
@@ -571,7 +570,7 @@ internal class MuseScreen(
             val angle = index * (2 * Math.PI / sparkCount) + t * .6
             val x = cx + (kotlin.math.cos(angle) * reach).toFloat(); val y = cy + (kotlin.math.sin(angle) * reach).toFloat()
             val size = dp(if (index % 2 == 0) 13 else 9) * (if (t < .25f) t / .25f else 1f)
-            sparkPaint.color = if (index % 2 == 0) Color.rgb(255, 214, 92) else Color.WHITE
+            sparkPaint.color = if (index % 2 == 0) MuseTheme.tone(themeAccent, .75f, 1f) else MuseTheme.ink
             sparkPaint.alpha = (255 * (if (t > .6f) (1f - t) / .4f else 1f)).toInt().coerceIn(0, 255)
             sparkPath.rewind() // a four-point star
             sparkPath.moveTo(x, y - size); sparkPath.quadTo(x, y, x + size, y); sparkPath.quadTo(x, y, x, y + size)
@@ -589,7 +588,7 @@ internal class MuseScreen(
     private val boltPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val boltPath = Path()
     private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = MuseTheme.ink; typeface = MuseTheme.sans }
     /** Points around the Muse's own outline, in screen coordinates, found from the frame now on screen. */
     private var outline = FloatArray(0)
     private fun traceOutline() {
@@ -629,7 +628,7 @@ internal class MuseScreen(
         val now = android.os.SystemClock.uptimeMillis()
         traceOutline()
         boltStart = now; pillUntil = now + 4200
-        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        MuseTheme.haptic(this, MuseTheme.Haptic.WARN)
         invalidate()
     }
     private fun bolt(canvas: Canvas, random: java.util.Random, x0: Float, y0: Float, x1: Float, y1: Float, width: Float, alpha: Int, forks: Int) {
@@ -764,12 +763,12 @@ internal class MuseScreen(
         val now = android.os.SystemClock.uptimeMillis()
         if (now - lastPet < 420) return
         lastPet = now
-        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
         for (view in listOf<View>(avatarVideo, avatar)) {
             if (tumbleStart != 0L) continue // mid tumble
             view.animate().cancel()
-            view.animate().scaleX(1.05f).scaleY(.96f).translationY(dp(3).toFloat()).setDuration(110).withEndAction {
-                view.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(300)
+            view.animate().scaleX(1.05f).scaleY(.96f).translationY(dp(3).toFloat()).setDuration(MuseTheme.Motion.QUICK.toLong()).withEndAction {
+                view.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(MuseTheme.Motion.SLOW.toLong())
                     .setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
             }.start()
         }
@@ -793,9 +792,9 @@ internal class MuseScreen(
     }
     private fun drawHearts(canvas: Canvas) {
         val now = android.os.SystemClock.uptimeMillis()
-        val vivid = AvatarSync.accentBright(context)
+        val vivid = themeAccentBright
         // Hearts are a soft, pale tint of the Muse's colour.
-        val accent = Color.rgb((Color.red(vivid) * 62 + 255 * 38) / 100, (Color.green(vivid) * 62 + 255 * 38) / 100, (Color.blue(vivid) * 62 + 255 * 38) / 100)
+        val accent = MuseTheme.pale(vivid, .38f)
         val glow = (now - glowStart) / 900f
         if (glowStart != 0L && glow < 1f) {
             val cx = if (glowX == 0f) width / 2f else glowX; val cy = if (glowY == 0f) avatar.top + avatar.height * .5f else glowY
@@ -884,7 +883,7 @@ internal class MuseScreen(
 
     // The controls that rise from the bottom on a swipe up.
     private val tray by lazy { ControlTray(context).also { tray ->
-        tray.accent = AvatarSync.accentBright(context)
+        tray.accent = themeAccentBright
         tray.soundOn = { isSoundOn() }
         tray.onDismiss = { closeTray() }
         tray.items = listOf(
@@ -910,7 +909,7 @@ internal class MuseScreen(
         if (tray.parent == null) { addView(tray, indexOfChild(volume)); requestLayout() }
         tray.visibility = View.VISIBLE
         animateTray(1f)
-        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
         removeCallbacks(trayTimeout); postDelayed(trayTimeout, 8000)
     }
     fun closeTray() {
@@ -920,10 +919,13 @@ internal class MuseScreen(
     }
     fun invalidateAvatar(){avatar.invalidate()}
     // Local change: true black, so the avatar clip's own black backdrop has no visible edge.
-    private val background = Color.BLACK
-    private val cream = Color.rgb(242, 233, 221)
-    private val muted = Color.rgb(162, 154, 142)
-    private val orange = Color.rgb(255, 139, 66)
+    private val background = MuseTheme.background
+    private val cream = MuseTheme.ink
+    private val muted = MuseTheme.inkMuted
+    private var themeAccent = MuseTheme.accent(context)
+    private var themeAccentBright = MuseTheme.accentBright(context)
+    private fun readTheme() { themeAccent = MuseTheme.accent(context); themeAccentBright = MuseTheme.accentBright(context) }
+    private val orange get() = themeAccentBright
     private val preferences = context.getSharedPreferences("gadget_ui", Context.MODE_PRIVATE)
     private val transcriptFade = Paint()
     private val latestFade = Paint()
@@ -1163,7 +1165,7 @@ internal class MuseScreen(
     }.apply {
         textSize = ReadingSettings.size(context)
         setTextColor(cream)
-        typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        typeface = MuseTheme.sansLight
         includeFontPadding = false
         setLineSpacing(dp(3).toFloat(), 1f)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -1199,7 +1201,7 @@ internal class MuseScreen(
                     if (y in 0..lines.height) {
                         val line = lines.getLineForVertical(y)
                         words.getSpans(lines.getLineStart(line), lines.getLineEnd(line), LinkSpan::class.java).firstOrNull()?.let {
-                            performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); onOpenLink(it.url) }
+                            MuseTheme.haptic(this, MuseTheme.Haptic.TAP); onOpenLink(it.url) }
                     }
                 }
             }
@@ -1220,7 +1222,7 @@ internal class MuseScreen(
     }
     private val volume = VolumeOverlay(context)
     private val dismissVolume = Runnable {
-        volume.animate().alpha(0f).setDuration(180).withEndAction { hideVolume() }.start()
+        volume.animate().alpha(0f).setDuration(MuseTheme.Motion.EXIT.toLong()).withEndAction { hideVolume() }.start()
     }
 
     init {
@@ -1405,15 +1407,11 @@ internal class MuseScreen(
         }
         voiceIndicator = indicator?.let { VoiceIndicator(it) }
         val transcript = SpannableStringBuilder()
-        val hsv = FloatArray(3).also { Color.colorToHSV(AvatarSync.accentBright(context), it) }
-        val mine = AvatarSync.accentBright(context)
-        val mineInk = Color.HSVToColor(floatArrayOf(hsv[0], minOf(1f, hsv[1] + .1f), .26f))
-        // The Charm tints both bubbles from the Muse's colour: the owner's strong with pale words, Muse's pale with dark words.
-        val tinted = hsv[1] > .12f
-        val museFill = if (tinted) Color.HSVToColor(floatArrayOf(hsv[0], .2f, 1f)) else Color.rgb(238, 238, 246)
-        val museInk = if (tinted) Color.HSVToColor(floatArrayOf(hsv[0], .7f, .36f)) else Color.rgb(74, 76, 90)
-        val ownFill = if (tinted) Color.HSVToColor(floatArrayOf(hsv[0], .78f, .96f)) else mine
-        val ownInk = if (tinted) Color.HSVToColor(floatArrayOf(hsv[0], .12f, 1f)) else mineInk
+        val bubbles = MuseTheme.bubbles(themeAccent)
+        val museFill = bubbles.museFill
+        val museInk = bubbles.museInk
+        val ownFill = bubbles.ownFill
+        val ownInk = bubbles.ownInk
         fun section(name: String, body: CharSequence, color: Int, dark: Boolean = false, bare: Boolean = false) {
             if (simple) { // a bubble per message, no name labels
                 val original = body
@@ -1455,8 +1453,8 @@ internal class MuseScreen(
                 }
                 transcript.append(body.trimEnd())
                 val own = color == muted
-                if (!bare) transcript.setSpan(Bubble(if (dark) Color.rgb(26, 26, 31) else if (own) ownFill else museFill, own), start, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                transcript.setSpan(ForegroundColorSpan(if (dark) Color.rgb(238, 238, 244) else if (own) ownInk else museInk), start, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (!bare) transcript.setSpan(Bubble(if (dark) MuseTheme.panel else if (own) ownFill else museFill, own), start, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                transcript.setSpan(ForegroundColorSpan(if (dark) MuseTheme.ink else if (own) ownInk else museInk), start, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 return
             }
             if (transcript.isNotEmpty()) transcript.append("\n\n")
@@ -1486,7 +1484,7 @@ internal class MuseScreen(
                     freshText = words
                     if (fresh > 0 && !firming && transcript.length - before > 4) {
                         val from = maxOf(before + 2, transcript.length - fresh)
-                        transcript.setSpan(ForegroundColorSpan(Color.argb(120, Color.red(museInk), Color.green(museInk), Color.blue(museInk))), from, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        transcript.setSpan(ForegroundColorSpan(MuseTheme.alpha(museInk, 120)), from, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         removeCallbacks(firm); postDelayed(firm, 520)
                     }
                 }
@@ -1530,7 +1528,7 @@ internal class MuseScreen(
         val textWidth = pillText.measureText(label)
         val w = textWidth + dp(30) + (if (dot != null) dp(18) else 0); val h = dp(34).toFloat()
         val left = (width - w) / 2f; val top = centerY - h / 2
-        pillPaint.color = Color.argb((200 * strength).toInt(), 14, 14, 18)
+        pillPaint.color = MuseTheme.alpha(MuseTheme.panel, (200 * strength).toInt())
         canvas.drawRoundRect(left, top, left + w, top + h, h / 2, h / 2, pillPaint)
         var x = left + dp(15)
         if (dot != null) {
@@ -1544,31 +1542,31 @@ internal class MuseScreen(
         var y = height * .70f
         statusPill?.let { pill(canvas, it, y, null, 1f); y += dp(42) }
         if (now < notePillUntil) notePill?.let {
-            pill(canvas, it, y, Color.rgb(255, 170, 60), ((notePillUntil - now) / 400f).coerceIn(0f, 1f)); y += dp(42); postInvalidateOnAnimation()
+            pill(canvas, it, y, themeAccentBright, ((notePillUntil - now) / 400f).coerceIn(0f, 1f)); y += dp(42); postInvalidateOnAnimation()
         }
         if (queuedNotesCount > 0 && page == 0 && !locked) {
             val label = if (queuedNotesCount == 1) "1 voice note waiting" else "$queuedNotesCount voice notes waiting"
-            pill(canvas, label, y, Color.rgb(255, 170, 60), 1f); y += dp(42)
+            pill(canvas, label, y, themeAccentBright, 1f); y += dp(42)
         }
         if (working && avatarPhase != Phase.LISTENING && page == 0) {
             // As on the Charm: a small tool mark and plain words over the Muse's lower body ("Working"); a named
             // task rides in a pale pill, in spaced capitals that scroll when they do not fit.
             val note = activityNote.replace("\n", " ").trim()
             val centerY = if (musicShown) height * .78f else height * .88f
-            val accent = AvatarSync.accentBright(context)
+            val accent = themeAccentBright
             if (note.isBlank()) {
-                pillText.textSize = dp(18).toFloat(); pillText.alpha = 255; pillText.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                pillText.textSize = dp(18).toFloat(); pillText.alpha = 255; pillText.typeface = MuseTheme.sans
                 val label = "Working"; val wide = pillText.measureText(label)
                 val left = (width - wide - dp(26)) / 2f
-                toolMark(canvas, left + dp(8), centerY, dp(8).toFloat(), Color.WHITE)
-                pillText.color = Color.WHITE; pillText.setShadowLayer(dp(6).toFloat(), 0f, 0f, Color.argb(160, 0, 0, 0))
+                toolMark(canvas, left + dp(8), centerY, dp(8).toFloat(), MuseTheme.ink)
+                pillText.color = MuseTheme.ink; pillText.setShadowLayer(dp(6).toFloat(), 0f, 0f, Color.argb(160, 0, 0, 0))
                 canvas.drawText(label, left + dp(26), centerY + dp(6), pillText)
                 pillText.clearShadowLayer()
             } else {
                 val hsv = FloatArray(3).also { Color.colorToHSV(accent, it) }
                 val pale = if (hsv[1] > .12f) Color.HSVToColor(floatArrayOf(hsv[0], .22f, 1f)) else Color.rgb(232, 234, 244)
                 val ink = if (hsv[1] > .12f) Color.HSVToColor(floatArrayOf(hsv[0], .75f, .42f)) else Color.rgb(60, 64, 84)
-                pillText.textSize = dp(15).toFloat(); pillText.typeface = Typeface.MONOSPACE; pillText.letterSpacing = .14f; pillText.alpha = 255
+                pillText.textSize = dp(15).toFloat(); pillText.typeface = MuseTheme.mono; pillText.letterSpacing = .14f; pillText.alpha = 255
                 val label = note.uppercase(); val wide = pillText.measureText(label)
                 val room = width - dp(150).toFloat()
                 val box = minOf(wide, room) + dp(64)
@@ -1584,7 +1582,7 @@ internal class MuseScreen(
                 canvas.restore()
                 pillText.letterSpacing = 0f
             }
-            pillText.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); pillText.color = Color.WHITE
+            pillText.typeface = MuseTheme.sans; pillText.color = MuseTheme.ink
             postInvalidateOnAnimation()
         }
     }
@@ -1600,8 +1598,21 @@ internal class MuseScreen(
     /** Muse is busy with a turn: show its own working clip until the reply is in. */
     fun setWorking(on: Boolean) { if (working != on) { working = on; if (on) { workingSince = android.os.SystemClock.uptimeMillis(); holdChat(6000) }; refreshAvatar(); requestLayout(); invalidate() } }
 
+    /** Re-derive every surface from the Muse's colour without rebuilding the activity. */
+    fun applyTheme() {
+        readTheme()
+        tray.accent = themeAccentBright
+        avatar.refreshTheme()
+        toys.setAccent(themeAccent)
+        settingsPanel.applyTheme(themeAccentBright)
+        hideOptions()
+        if (caption.visibility == View.VISIBLE) styleLabel(captionTag)
+        invalidate()
+    }
+
     /** Local addition: show the synced still and the clip that fits the current state. */
     fun refreshAvatar() {
+        readTheme()
         avatar.setStill(AvatarSync.still(context))
         val idle = AvatarSync.clip(context, "idle")
         val busy = avatarPhase == Phase.THINKING || (working && avatarPhase != Phase.LISTENING && avatarPhase != Phase.SPEAKING)
@@ -1663,7 +1674,7 @@ internal class MuseScreen(
         if (compact == target) return
         if (!isLaidOut) { compact = target; requestLayout(); return }
         transition = ValueAnimator.ofFloat(compact, target).apply {
-            duration = 280
+            duration = MuseTheme.Motion.SLOW.toLong()
             interpolator = DecelerateInterpolator()
             addUpdateListener { compact = it.animatedValue as Float; requestLayout() }
             start()
@@ -1678,7 +1689,7 @@ internal class MuseScreen(
             if (musicDown) {
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                     musicDown = false
-                    performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
                     // A swipe in any direction puts the pill away; a tap opens the player.
                     if (kotlin.math.hypot(event.x - musicDownX, event.y - musicDownY) > dp(36)) { musicSwiped = music.title; invalidate() }
                     else if (musicPill.contains(event.x, event.y)) openMusic()
@@ -1800,13 +1811,13 @@ internal class MuseScreen(
     /** The red waveform badge and microphone the Charm shows while it listens. */
     private fun drawListening(canvas: Canvas) {
         val clock = android.os.SystemClock.uptimeMillis() / 1000.0
-        val red = AvatarSync.accentBright(context) // the badge takes the Muse's own colour
+        val red = themeAccentBright // the badge takes the Muse's own colour
         val right = width - dp(18).toFloat(); val top = dp(20).toFloat()
         val w = dp(74).toFloat(); val h = dp(44).toFloat()
         dotPaint.color = red
         canvas.save(); canvas.rotate(-18f, right - w / 2, top + h / 2)
         canvas.drawRoundRect(right - w, top, right, top + h, h / 2, h / 2, dotPaint)
-        dotPaint.color = Color.WHITE
+        dotPaint.color = MuseTheme.ink
         val bars = 6; val gap = (w - dp(26)) / (bars - 1)
         for (index in 0 until bars) {
             val level = (.35 + .65 * kotlin.math.abs(sin(clock * 7 + index * 1.1))).toFloat()
@@ -1816,7 +1827,7 @@ internal class MuseScreen(
         canvas.restore()
         val cx = right - dp(20); val cy = top + h + dp(34); val r = dp(17).toFloat()
         dotPaint.color = red; canvas.drawCircle(cx, cy, r, dotPaint)
-        dotPaint.color = Color.WHITE
+        dotPaint.color = MuseTheme.ink
         canvas.drawRoundRect(cx - dp(4), cy - dp(9), cx + dp(4), cy + dp(3), dp(4).toFloat(), dp(4).toFloat(), dotPaint)
         dotPaint.style = Paint.Style.STROKE; dotPaint.strokeWidth = dp(2).toFloat()
         canvas.drawArc(cx - dp(7), cy - dp(7), cx + dp(7), cy + dp(7), 20f, 140f, false, dotPaint)
@@ -1844,7 +1855,7 @@ internal class MuseScreen(
 
     private fun text(value: String, size: Float, color: Int) = TextView(context).apply {
         text = value; textSize = size; setTextColor(color)
-        typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        typeface = MuseTheme.sansLight
         includeFontPadding = false
     }
 
@@ -1879,7 +1890,7 @@ internal class MuseScreen(
             ink.color = cream
             ink.textAlign = Paint.Align.CENTER
             ink.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
-            ink.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            ink.typeface = MuseTheme.sansLight
             canvas.drawText("V O L U M E", cx, cy - dp(100), ink)
 
             canvas.save()
@@ -1917,7 +1928,7 @@ internal class MuseScreen(
                 val top = cy + dp(70)
                 ink.style = Paint.Style.FILL
                 repeat(steps) { index ->
-                    ink.color = if (index < level) orange else Color.rgb(46, 43, 39)
+                    ink.color = if (index < level) orange else MuseTheme.panelStroke
                     val x = left + index * (cell + gap)
                     canvas.drawRoundRect(x, top, x + cell, top + cell, cell * .2f, cell * .2f, ink)
                 }
@@ -1946,13 +1957,13 @@ internal class MuseScreen(
             val cy = height / 2f
             ink.style = Paint.Style.FILL
             if (simple && downArrow) {
-                ink.color = AvatarSync.accentBright(context); canvas.drawCircle(cx, cy, dp(17).toFloat(), ink)
-                ink.style = Paint.Style.STROKE; ink.strokeWidth = dp(3).toFloat(); ink.strokeCap = Paint.Cap.ROUND; ink.strokeJoin = Paint.Join.ROUND; ink.color = Color.WHITE
+                ink.color = themeAccentBright; canvas.drawCircle(cx, cy, dp(17).toFloat(), ink)
+                ink.style = Paint.Style.STROKE; ink.strokeWidth = dp(3).toFloat(); ink.strokeCap = Paint.Cap.ROUND; ink.strokeJoin = Paint.Join.ROUND; ink.color = MuseTheme.ink
                 canvas.drawLine(cx - dp(6), cy - dp(2), cx, cy + dp(4), ink); canvas.drawLine(cx, cy + dp(4), cx + dp(6), cy - dp(2), ink)
                 return
             }
-            ink.color = if (isPressed) Color.rgb(57, 43, 30)
-                else if (downArrow) Color.rgb(32, 29, 25) else this@MuseScreen.background
+            ink.color = if (isPressed) MuseTheme.alpha(themeAccent, 210)
+                else if (downArrow) MuseTheme.panel else this@MuseScreen.background
             canvas.drawCircle(cx, cy, dp(22).toFloat(), ink)
             ink.style = Paint.Style.STROKE
             ink.strokeWidth = dp(1).toFloat()
@@ -2047,6 +2058,10 @@ internal class MuseScreen(
             portraitClip.rewind()
             portraitClip.addCircle(w / 2f, h / 2f, w * .38f, Path.Direction.CW)
             glow = RadialGradient(w / 2f, h / 2f, w / 2f, orange, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        }
+        fun refreshTheme() {
+            if (width > 0) glow = RadialGradient(width / 2f, height / 2f, width / 2f, orange, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {

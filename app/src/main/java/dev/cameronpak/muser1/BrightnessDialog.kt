@@ -15,10 +15,10 @@ internal class BrightnessDialog(context:Context):MuseDialog(context,R.style.Them
     private fun t(k:String,j:String,e:String)=UiText.text(context,k,j,e)
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
-        val root=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(10),0,dp(10),dp(6));setBackgroundColor(Color.rgb(10,11,10))}
+        val root=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(10),0,dp(10),dp(6));setBackgroundColor(MuseTheme.background)}
         val head=LinearLayout(context).apply{gravity=Gravity.CENTER_VERTICAL}
-        head.addView(TextView(context).apply{text=t("화면 밝기","画面の明るさ","Screen brightness");textSize=16f;setTextColor(Color.WHITE);maxLines=2},LinearLayout.LayoutParams(0,-2,1f))
-        head.addView(Button(context).apply{text=t("닫기","閉じる","Close");isAllCaps=false;textSize=12f;setTextColor(Color.rgb(255,139,66));minimumWidth=0;minWidth=0;setPadding(0,0,0,0);setOnClickListener{dismiss()}},LinearLayout.LayoutParams(dp(60),dp(48)))
+        head.addView(TextView(context).apply{text=t("화면 밝기","画面の明るさ","Screen brightness");textSize=16f;setTextColor(MuseTheme.ink);maxLines=2},LinearLayout.LayoutParams(0,-2,1f))
+        head.addView(Button(context).apply{text=t("닫기","閉じる","Close");isAllCaps=false;textSize=12f;setTextColor(MuseTheme.accentBright(context));minimumWidth=0;minWidth=0;setPadding(0,0,0,0);setOnClickListener{dismiss()}},LinearLayout.LayoutParams(dp(60),dp(48)))
         root.addView(head,LinearLayout.LayoutParams(-1,dp(56)))
         val levels=ScreenBrightness.levels
         val labels=levels.map {if(it==ScreenBrightness.SYSTEM)t("시스템","システム","System")else "$it%"}
@@ -26,7 +26,7 @@ internal class BrightnessDialog(context:Context):MuseDialog(context,R.style.Them
             choiceMode=ListView.CHOICE_MODE_SINGLE
             adapter=object:ArrayAdapter<String>(context,android.R.layout.simple_list_item_single_choice,labels) {
                 override fun getView(position:Int,convertView:View?,parent:ViewGroup):View = super.getView(position,convertView,parent).apply {
-                    minimumHeight=dp(48);(this as TextView).textSize=15f;setTextColor(Color.WHITE);maxLines=1
+                    minimumHeight=dp(48);(this as TextView).textSize=15f;setTextColor(MuseTheme.ink);maxLines=1
                     setPadding(dp(12),0,dp(12),0)
                 }
             }

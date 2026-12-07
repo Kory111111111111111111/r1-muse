@@ -55,18 +55,18 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         this.text = text; textSize = 12f; isAllCaps = false
         minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
         setPadding(dp(10), 0, dp(10), 0); elevation = 0f; stateListAnimator = null
-        val orange = Color.rgb(255,139,66)
+        val accent = MuseTheme.accentBright(this@CameraActivity)
         fun shape(color: Int) = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = dp(24).toFloat(); setColor(color)
-            setStroke(dp(1), if (primary) color else Color.rgb(55,56,54))
+            setStroke(dp(1), if (primary) color else MuseTheme.panelStroke)
         }
         val states = android.graphics.drawable.StateListDrawable().apply {
-            addState(intArrayOf(-android.R.attr.state_enabled), shape(Color.rgb(35,36,34)))
-            addState(intArrayOf(android.R.attr.state_pressed), shape(if (primary) Color.rgb(225,115,45) else Color.rgb(48,49,46)))
-            addState(intArrayOf(), shape(if (primary) orange else Color.rgb(23,24,23)))
+            addState(intArrayOf(-android.R.attr.state_enabled), shape(MuseTheme.panel))
+            addState(intArrayOf(android.R.attr.state_pressed), shape(if (primary) MuseTheme.tone(accent, .9f, .75f) else MuseTheme.panelStroke))
+            addState(intArrayOf(), shape(if (primary) accent else MuseTheme.panel))
         }
         background = android.graphics.drawable.InsetDrawable(states, dp(3), dp(8), dp(3), dp(8))
-        setTextColor(android.content.res.ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(Color.GRAY, if (primary) Color.rgb(10,11,10) else Color.rgb(242,233,221))))
+        setTextColor(android.content.res.ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(MuseTheme.inkMuted, if (primary) MuseTheme.onAccent(accent) else MuseTheme.ink)))
         setOnClickListener { action() }
     }
     private fun selectFacing(facing: Int) {
@@ -85,13 +85,13 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val top = LinearLayout(this).apply { setPadding(dp(12), 0, dp(12), 0) }
         top.addView(button("‹ " + t("뒤로", "戻る", "Back")) { finish() }, LinearLayout.LayoutParams(dp(76), dp(48)))
-        top.addView(TextView(this).apply { text = t("카메라", "カメラ", "Camera"); textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        top.addView(TextView(this).apply { text = t("카메라", "カメラ", "Camera"); textSize = 16f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, dp(48), 1f))
         switchCamera = button(t("전면 ↻", "前面 ↻", "Front ↻")) {
             selectFacing(if (selectedFacing == Camera.CameraInfo.CAMERA_FACING_BACK) Camera.CameraInfo.CAMERA_FACING_FRONT else Camera.CameraInfo.CAMERA_FACING_BACK)
         }
         top.addView(switchCamera, LinearLayout.LayoutParams(dp(96), dp(48)))
         root.addView(top)
-        val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val frame = FrameLayout(this).apply { setBackgroundColor(MuseTheme.background) }
         val preview = FrameLayout(this)
         surface = PreviewSurface().apply { holder.addCallback(this@CameraActivity) }
         photo = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE }
@@ -100,7 +100,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         // Local change: the preview fills the screen behind the controls; this spacer keeps their places.
         root.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
         frame.addView(preview, FrameLayout.LayoutParams(-1, -1))
-        info = TextView(this).apply { textSize = 11f; setTextColor(Color.LTGRAY); gravity = Gravity.CENTER; setPadding(dp(8), dp(4), dp(8), dp(4)) }
+        info = TextView(this).apply { textSize = 11f; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER; setPadding(dp(8), dp(4), dp(8), dp(4)) }
         root.addView(info, LinearLayout.LayoutParams(-1, dp(44)))
         photoTools = LinearLayout(this).apply { gravity = Gravity.CENTER }
         translatePhoto = button(t("사진 속 글자 번역", "写真の文字を翻訳", "Translate photo text")) { choosePhotoLanguage() }

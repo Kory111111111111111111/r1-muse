@@ -37,9 +37,9 @@ class LibraryActivity : MuseActivity() {
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun button(label: String, action: () -> Unit) = Button(this).apply {
         text = label; textSize = 12f; isAllCaps = false; minWidth = 0; minimumWidth = 0
-        setTextColor(Color.rgb(242,233,221)); setPadding(dp(5), 0, dp(5), 0)
+        setTextColor(MuseTheme.ink); setPadding(dp(5), 0, dp(5), 0)
         background = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply {
-            cornerRadius = dp(24).toFloat(); setColor(Color.rgb(23,24,23)); setStroke(1, Color.rgb(70,70,65))
+            cornerRadius = dp(24).toFloat(); setColor(MuseTheme.panel); setStroke(1, MuseTheme.panelStroke)
         }, dp(3), dp(7), dp(3), dp(7))
         setOnClickListener { action() }
     }
@@ -47,19 +47,19 @@ class LibraryActivity : MuseActivity() {
         super.onCreate(state)
         storage = LibraryStore(this)
         mode = intent.getIntExtra("mode", 0).coerceIn(0,2)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(10,11,10)); setPadding(dp(10), dp(8), dp(10), dp(8)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(MuseTheme.background); setPadding(dp(10), dp(8), dp(10), dp(8)) }
         val top = LinearLayout(this)
         top.addView(button(t("‹ 뒤로", "‹ 戻る", "‹ Back")) { finish() }, LinearLayout.LayoutParams(dp(85), dp(48)))
-        top.addView(TextView(this).apply { text = t("대화 보관함", "会話ライブラリ", "Library"); textSize=17f; setTextColor(Color.WHITE); gravity=Gravity.CENTER }, LinearLayout.LayoutParams(0,dp(48),1f))
+        top.addView(TextView(this).apply { text = t("대화 보관함", "会話ライブラリ", "Library"); textSize=17f; setTextColor(MuseTheme.ink); gravity=Gravity.CENTER }, LinearLayout.LayoutParams(0,dp(48),1f))
         root.addView(top)
         val tabs = LinearLayout(this)
         arrayOf(t("대화 검색", "会話検索", "Search"), t("즐겨찾기", "お気に入り", "Favorites"), t("메모·할 일", "メモ・タスク", "Memos/tasks")).forEachIndexed { index, label ->
             tabs.addView(button(label) { if (recorder == null && memoJob?.isActive != true && taskJob?.isActive != true) { mode=index; render() } }, LinearLayout.LayoutParams(0,dp(48),1f))
         }
         root.addView(tabs)
-        search=EditText(this).apply { hint=t("질문·답변·메모 검색", "質問・回答・メモを検索", "Search questions, replies, memos"); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); textSize=14f; setSingleLine(true) }
+        search=EditText(this).apply { hint=t("질문·답변·메모 검색", "質問・回答・メモを検索", "Search questions, replies, memos"); setTextColor(MuseTheme.ink); setHintTextColor(MuseTheme.inkMuted); textSize=14f; setSingleLine(true) }
         root.addView(search,LinearLayout.LayoutParams(-1,dp(48)))
-        this.state=TextView(this).apply { textSize=12f; setTextColor(Color.LTGRAY); setPadding(dp(6),dp(5),dp(6),dp(5)) }
+        this.state=TextView(this).apply { textSize=12f; setTextColor(MuseTheme.inkMuted); setPadding(dp(6),dp(5),dp(6),dp(5)) }
         root.addView(this.state)
         list=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         scroll=ScrollView(this).apply { addView(list) }
@@ -84,7 +84,7 @@ class LibraryActivity : MuseActivity() {
         val items=(if(mode==0) conversationItems() else saved.filter { if(mode==1) it.kind=="favorite" else it.kind in listOf("memo","todo") }.asReversed())
             .filter { matchesQuery(it.title,it.text,search.text.toString()) }
         state.text = t("${arrayOf("대화", "즐겨찾기", "메모")[mode]} · ${items.size}개", "${arrayOf("会話", "お気に入り", "メモ")[mode]} · ${items.size}件", "${arrayOf("Conversations", "Favorites", "Memos")[mode]} · ${items.size}")
-        if(items.isEmpty()) list.addView(TextView(this).apply { text=t("표시할 항목이 없습니다.", "項目がありません。", "No matching items."); setTextColor(Color.GRAY); setPadding(dp(8),dp(20),dp(8),0) })
+        if(items.isEmpty()) list.addView(TextView(this).apply { text=t("표시할 항목이 없습니다.", "項目がありません。", "No matching items."); setTextColor(MuseTheme.inkMuted); setPadding(dp(8),dp(20),dp(8),0) })
         items.forEach { item ->
             val star=if(saved.any { it.id==item.id && it.kind=="favorite" }) "★ " else ""
             val title=item.title.ifBlank { item.text }.replace('\n',' ').take(70)

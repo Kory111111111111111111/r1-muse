@@ -32,14 +32,14 @@ class WebActivity : Activity() {
         }
         val density = resources.displayMetrics.density
         val close = TextView(this).apply {
-            text = "\u2715"; textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(Color.argb(210, 20, 20, 24)) }
+            text = "\u2715"; textSize = 18f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
+            background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(MuseTheme.alpha(MuseTheme.panel, 210)) }
             contentDescription = "Close page"
             setOnClickListener { finish() }
         }
         val size = (46 * density).toInt()
         setContentView(FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(MuseTheme.background)
             addView(web, FrameLayout.LayoutParams(-1, -1))
             addView(close, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.END).apply { topMargin = (10 * density).toInt(); rightMargin = (10 * density).toInt() })
         })

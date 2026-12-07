@@ -18,14 +18,6 @@ internal object AvatarSync {
     /** Clips this app can show, most useful first. */
     val CLIPS = listOf("idle", "working", "waking", "connecting", "milestone_level_up", "making_something", "waiting_for_subagents")
 
-    /** The accent colour made vivid, as the Charm uses it for hearts, buttons and the listening badge. */
-    fun accentBright(context: Context): Int {
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(themeColor(context), hsv)
-        hsv[1] = hsv[1].coerceIn(.68f, .85f); hsv[2] = 1f
-        return android.graphics.Color.HSVToColor(hsv)
-    }
-
     /** The Muse's own accent colour (identity chat_theme_color), or a soft purple. */
     /** The colour the Muse came with. */
     fun ownColor(context: Context): Int = try {
