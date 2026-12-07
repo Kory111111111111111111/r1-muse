@@ -61,3 +61,56 @@ internal class SideButtonGesture {
 
     companion object { const val HOLD_MS = 300L }
 }
+
+/** Coordinates single-tap delay vs double-tap without changing single-press gesture invariants. */
+internal class SideButtonMultiPress {
+    enum class Outcome { RUN_NOW, DELAY_LOCK, DOUBLE_TAP, IGNORE }
+
+    var pendingLockAt: Long? = null
+        private set
+    private var awaitingSecondUp = false
+
+    /** Call on ACTION_DOWN before gesture.down. Returns true when an expired single-tap lock should flush first. */
+    fun onDown(now: Long, enabled: Boolean): Boolean {
+        val pending = pendingLockAt
+        if (pending != null && enabled && now - pending in 0..DOUBLE_TAP_MS) {
+            pendingLockAt = null
+            awaitingSecondUp = true
+            return false
+        }
+        val expired = pending != null
+        pendingLockAt = null
+        awaitingSecondUp = false
+        return expired
+    }
+
+    fun onAction(action: SideButtonGesture.Action, now: Long, enabled: Boolean): Outcome = when (action) {
+        SideButtonGesture.Action.LOCK -> when {
+            !enabled -> { reset(); Outcome.RUN_NOW }
+            awaitingSecondUp -> { reset(); Outcome.DOUBLE_TAP }
+            else -> { pendingLockAt = now; Outcome.DELAY_LOCK }
+        }
+        SideButtonGesture.Action.HOLD,
+        SideButtonGesture.Action.CANCEL,
+        SideButtonGesture.Action.FINISH,
+        SideButtonGesture.Action.INTERRUPT -> { reset(); Outcome.IGNORE }
+        SideButtonGesture.Action.NONE -> {
+            if (awaitingSecondUp) reset()
+            Outcome.IGNORE
+        }
+    }
+
+    fun onTimeout(now: Long): Boolean {
+        val pending = pendingLockAt ?: return false
+        if (now - pending < DOUBLE_TAP_MS) return false
+        pendingLockAt = null
+        return true
+    }
+
+    fun reset() {
+        pendingLockAt = null
+        awaitingSecondUp = false
+    }
+
+    companion object { const val DOUBLE_TAP_MS = 280L }
+}

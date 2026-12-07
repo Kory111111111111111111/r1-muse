@@ -30,6 +30,8 @@ Alarms and timers: this device has its own. Use clock.set_timer for "a timer for
 
 Cards: this device shows full-screen cards the way a Muse Charm does. When the owner asks about the weather, call display.show_weather as well as answering in words. When they ask for a game's score or result, call display.show_score. For a short briefing or reminder worth a glance (tonight's plan, a heads-up), call display.show_card. Keep the spoken answer short when a card carries the facts.
 
+Status: device.status reports the device's battery level, charging state, quiet mode, queued voice notes, and active timers or alarms.
+
 Limits: replies are shown on a very small screen, so short answers read best. It connects over Wi-Fi and stays connected while its screen is off; a message from Muse lights the screen.
 """
 
@@ -45,7 +47,8 @@ class MuseConnection(
     private val onUserTranscript: (String) -> Unit = {},
     private val onDiagnostic: (String) -> Unit = {},
     private val refreshDeviceId: String,
-    private val onOutside: (id: String, text: String, unprompted: Boolean) -> Unit = { _, _, _ -> },
+    private val onOutside: (id: String, text: String, parent: String, messageSeq: Long) -> Unit = { _, _, _, _ -> },
+    private val onUserMessage: (id: String, seq: Long) -> Unit = { _, _ -> },
     private val onOptions: (messageId: String, widgetId: String, labels: List<String>) -> Unit = { _, _, _ -> },
     private val onActivity: (String) -> Unit = {},
     private val onImages: (id: String, paths: List<String>) -> Unit = { _, _ -> },
@@ -133,7 +136,12 @@ class MuseConnection(
                     .put("timeout_ms", 15000))
                 .put("clock.cancel_all", JSONObject()
                     .put("description", "Stop and remove every alarm and timer on this device.")
-                    .put("timeout_ms", 15000)))
+                    .put("timeout_ms", 15000))
+                .put("device.status", JSONObject()
+                    .put("description", "Read this device's battery percentage, charging state, quiet mode, queued voice notes, and active timers or alarms.")
+                    .put("required", JSONObject())
+                    .put("optional", JSONObject())
+                    .put("timeout_ms", 10000)))
         sendControl(JSONObject().put("type", "req").put("id", registerId).put("method", "link.register").put("params", params))
         onDiagnostic("gadget_register_sent")
         // The SDK asks for an empty frame at least every 20 s while the session should stay open.
@@ -198,7 +206,7 @@ class MuseConnection(
                 else onShowImage(id, path, (params?.optLong("duration_ms", 8000) ?: 8000).coerceIn(1000, 60000))
                 return
             }
-            if (command.startsWith("clock.") || command in setOf("display.show_weather", "display.show_score", "display.show_card")) { onClock(id, command, message.optJSONObject("params") ?: JSONObject()); return }
+            if (command == "device.status" || command.startsWith("clock.") || command in setOf("display.show_weather", "display.show_score", "display.show_card")) { onClock(id, command, message.optJSONObject("params") ?: JSONObject()); return }
             if (command == "device.guide") result.put("ok", true)
                 .put("payload", JSONObject().put("format", "markdown").put("guide", DEVICE_GUIDE))
             else result.put("ok", false).put("error", "unknown command")
@@ -216,7 +224,9 @@ class MuseConnection(
     private var noise: NoiseCipherPair? = null
     private var subscription = 0L
     private var closed = false
-    private val replies = ReplyTracker(onUserTranscript, onReply).also { it.onOutside = onOutside; it.onOptions = onOptions; it.onActivity = onActivity; it.onImages = onImages; it.onExtra = onExtra; it.log = { line -> note(line) } }
+    private val replies = ReplyTracker(onUserTranscript, onReply).also { it.onOutside = onOutside; it.onUserMessage = onUserMessage; it.onOptions = onOptions; it.onActivity = onActivity; it.onImages = onImages; it.onExtra = onExtra; it.log = { line -> note(line) } }
+    /** True when the id belongs to a message this gadget sent or a reply within its own turns. */
+    fun isOwnTurnMessage(id: String): Boolean = replies.isOwn(id)
     private var transcriptAfterSeq = 0L
 
     private class Vm(val token: String, val id: String)

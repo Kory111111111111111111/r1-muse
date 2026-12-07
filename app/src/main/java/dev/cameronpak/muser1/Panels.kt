@@ -94,7 +94,10 @@ internal class SettingsPanel(context: Context, private val accent: Int, private 
 internal class VoiceNotes(context: Context) : View(context) {
     var onBack: () -> Unit = {}
     var onDone: (ByteArray) -> Unit = {}
+    var onDiscardQueued: () -> Unit = {}
     var picture: Bitmap? = null
+    var queuedCount: Int = 0
+        set(value) { if (field != value) { field = value; invalidate() } }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val clip = Path()
@@ -155,6 +158,7 @@ internal class VoiceNotes(context: Context) : View(context) {
 
     private fun button() = RectF(dp(22f), height - dp(96f), width - dp(22f), height - dp(26f))
     private fun back() = RectF(dp(12f), dp(12f), dp(64f), dp(52f))
+    private fun discardPill() = RectF(maxOf(back().right + dp(8f), width - dp(164f)), dp(14f), width - dp(12f), dp(48f))
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(yellow)
@@ -164,6 +168,13 @@ internal class VoiceNotes(context: Context) : View(context) {
         canvas.drawRoundRect(b, b.height() / 2, b.height() / 2, paint)
         text.color = ink; text.typeface = Typeface.DEFAULT_BOLD; text.textSize = dp(22f)
         canvas.drawText("‹", b.centerX(), b.centerY() + dp(8f), text)
+        if (!recording && queuedCount > 0) {
+            val q = discardPill()
+            paint.color = amber
+            canvas.drawRoundRect(q, q.height() / 2, q.height() / 2, paint)
+            text.color = ink; text.typeface = Typeface.DEFAULT_BOLD; text.textSize = dp(12f)
+            canvas.drawText("$queuedCount queued · Clear", q.centerX(), q.centerY() + dp(4f), text)
+        }
         // Waveform circle and the Muse beside it.
         val r = min(width * .21f, dp(82f)); val cy = height * .32f
         val left = width / 2f - r - dp(8f); val right = width / 2f + r + dp(8f)
@@ -216,6 +227,9 @@ internal class VoiceNotes(context: Context) : View(context) {
         if (event.actionMasked != MotionEvent.ACTION_DOWN) return true
         when {
             back().contains(event.x, event.y) -> { stop(false); onBack() }
+            !active.get() && queuedCount > 0 && discardPill().contains(event.x, event.y) -> {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); onDiscardQueued()
+            }
             button().contains(event.x, event.y) -> if (active.get()) stop(true) else start()
         }
         return true

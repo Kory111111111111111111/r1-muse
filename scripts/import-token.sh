@@ -17,5 +17,7 @@ unset TOKEN
 if "$ADB" shell "run-as $PKG sh -c 'test ! -e files/pending-sdk-token && test -s no_backup/credentials.enc'" </dev/null; then
   echo "Token stored on the R1. Next: pair from the Muse phone app (docs/setup.md, step 3)."
 else
-  echo "The app has not picked the token up yet. Open Muse on the R1 and run the check in docs/setup.md." >&2; exit 1
+  # The app has not consumed it. Discard the pending plaintext copy instead of leaving it on the device.
+  "$ADB" shell "run-as $PKG sh -c 'rm -f files/pending-sdk-token'" </dev/null 2>/dev/null || true
+  echo "The app has not picked the token up yet; the pending copy was discarded. Open Muse on the R1 and try again." >&2; exit 1
 fi

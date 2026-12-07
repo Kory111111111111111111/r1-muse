@@ -12,13 +12,39 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.BatteryManager
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
+
+/** Pure tray button geometry: scales button size and gap so buttons never overlap at high display density. */
+internal object TrayLayout {
+    data class Metrics(val size: Float, val gap: Float, val left: Float, val top: Float)
+
+    fun compute(width: Int, height: Int, count: Int, density: Float): Metrics {
+        if (count <= 0 || width <= 0 || height <= 0 || density <= 0f) return Metrics(0f, 0f, 0f, 0f)
+        val pad = 12f * density
+        val minGap = 8f * density
+        val maxGap = 18f * density
+        val maxSize = 60f * density
+        val minSize = 16f * density
+        val avail = (width - 2f * pad).coerceAtLeast(minSize)
+        val size = if (count == 1) min(maxSize, avail)
+            else min(maxSize, (avail - (count - 1) * minGap) / count).coerceAtLeast(minSize)
+        val gap = if (count <= 1) 0f else ((avail - count * size) / (count - 1)).coerceIn(0f, maxGap)
+        val total = count * size + (count - 1) * gap
+        val left = ((width - total) / 2f).coerceAtLeast(0f)
+        val top = (height - size - 18f * density).coerceAtLeast(0f)
+        return Metrics(size, gap, left, top)
+    }
+
+    fun leftAt(m: Metrics, index: Int): Float = m.left + index * (m.size + m.gap)
+}
 
 /**
  * Local addition: the controls that rise from the bottom on a swipe up, modelled on the Muse Charm
@@ -41,30 +67,30 @@ internal class ControlTray(context: Context) : View(context) {
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(226, 226, 232); typeface = Typeface.MONOSPACE; textAlign = Paint.Align.CENTER }
     private val shape = Path()
     private val pop = OvershootInterpolator(2.4f)
+    private var chargeLevel = -1
+    private var chargeReadAt = 0L
     private fun dp(value: Float) = value * resources.displayMetrics.density
     init { defaultFocusHighlightEnabled = false }
 
-    private fun button(index: Int): RectF {
-        val size = dp(60f)
-        val gap = ((width - dp(24f) - items.size * size) / (items.size - 1).coerceAtLeast(1)).coerceAtMost(dp(18f))
-        val total = items.size * size + (items.size - 1) * gap
-        val left = (width - total) / 2f + index * (size + gap)
-        val top = height - size - dp(18f)
-        return RectF(left, top, left + size, top + size)
+    private fun metrics() = TrayLayout.compute(width, height, items.size, resources.displayMetrics.density)
+    private fun button(index: Int, m: TrayLayout.Metrics = metrics()): RectF {
+        val left = TrayLayout.leftAt(m, index)
+        return RectF(left, m.top, left + m.size, m.top + m.size)
     }
 
     override fun onDraw(canvas: Canvas) {
         if (shown <= 0f) return
+        val m = metrics()
         // Shade: black rising from the bottom so the buttons read over the avatar.
         fill.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), intArrayOf(Color.TRANSPARENT, Color.argb((235 * shown).toInt(), 0, 0, 0), Color.argb((255 * shown).toInt(), 0, 0, 0)),
             floatArrayOf(0f, .42f, 1f), Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
         fill.shader = null
-        drawStatus(canvas)
+        drawStatus(canvas, m)
         items.forEachIndexed { index, item ->
             val grow = pop.getInterpolation(((shown - index * .09f) / .6f).coerceIn(0f, 1f))
             if (grow <= 0f) return@forEachIndexed
-            val r = button(index)
+            val r = button(index, m)
             canvas.save(); canvas.scale(grow, grow, r.centerX(), r.centerY())
             fill.color = accent
             if (index % 2 == 0) blob(canvas, r) else canvas.drawCircle(r.centerX(), r.centerY(), r.width() * .47f, fill)
@@ -140,16 +166,21 @@ internal class ControlTray(context: Context) : View(context) {
         }
     }
 
-    private fun drawStatus(canvas: Canvas) {
+    private fun drawStatus(canvas: Canvas, m: TrayLayout.Metrics) {
         val alpha = (255 * shown).toInt().coerceIn(0, 255)
-        val y = height - dp(60f) - dp(18f) - dp(22f)
+        val y = (m.top - dp(22f)).coerceAtLeast(dp(24f))
         text.alpha = alpha; text.textSize = dp(20f)
         val now = java.util.Calendar.getInstance()
         val hour = now.get(java.util.Calendar.HOUR).let { if (it == 0) 12 else it }
         canvas.drawText("%d:%02d".format(hour, now.get(java.util.Calendar.MINUTE)), width / 2f, y, text)
-        // Battery, left of the clock.
-        val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = battery?.let { it.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / it.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1) } ?: 0
+        // Battery, left of the clock (cached to avoid sticky broadcast IPC every animation frame).
+        val uptime = SystemClock.uptimeMillis()
+        if (chargeLevel < 0 || uptime - chargeReadAt > 2000L) {
+            val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            chargeLevel = battery?.let { it.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / it.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1) } ?: 0
+            chargeReadAt = uptime
+        }
+        val level = chargeLevel
         ink.color = Color.rgb(226, 226, 232); ink.alpha = alpha; ink.strokeWidth = dp(1.6f); ink.style = Paint.Style.STROKE
         val bx = width / 2f - dp(74f); val by = y - dp(15f)
         canvas.drawRoundRect(bx, by, bx + dp(24f), by + dp(13f), dp(3f), dp(3f), ink)
@@ -168,9 +199,10 @@ internal class ControlTray(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (shown < .5f) return false
         if (event.actionMasked == MotionEvent.ACTION_UP) {
-            val hit = items.indices.firstOrNull { button(it).contains(event.x, event.y) }
+            val m = metrics()
+            val hit = items.indices.firstOrNull { button(it, m).contains(event.x, event.y) }
             if (hit != null) { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); items[hit].action(); invalidate() }
-            else if (event.y < height - dp(110f)) onDismiss()
+            else if (event.y < m.top - dp(32f)) onDismiss()
         }
         return true
     }

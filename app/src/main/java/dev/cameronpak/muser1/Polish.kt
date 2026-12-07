@@ -95,6 +95,13 @@ internal class ThemePicker(context: Context, private val own: Int, private var c
         text.typeface = Typeface.DEFAULT; text.textSize = dp(13f); text.color = Color.rgb(150, 152, 164)
         c.drawText(if (chosen == null) "Following your Muse's colour" else "Tap the top dot to follow your Muse", width / 2f, height - dp(26f), text)
     }
+    internal fun stepTheme(direction: Int) {
+        val currentIdx = if (chosen == null) 0 else (1..hues.size).firstOrNull { colour(it) == chosen } ?: 0
+        val next = (currentIdx + direction).mod(hues.size + 1)
+        chosen = if (next == 0) null else colour(next)
+        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        invalidate()
+    }
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked != MotionEvent.ACTION_UP) return true

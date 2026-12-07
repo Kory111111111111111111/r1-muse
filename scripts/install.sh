@@ -15,6 +15,10 @@ sh() { "$ADB" shell "$@" </dev/null; }
 
 command -v "$ADB" >/dev/null || die "adb not found. Install Android platform-tools (macOS: brew install android-platform-tools)."
 
+# Local addition: --disable-rabbit anywhere on the line disables leftover stock rabbitOS apps after a check.
+DISABLE_RABBIT=0; APK_ARGS=()
+for arg in "$@"; do case "$arg" in --disable-rabbit) DISABLE_RABBIT=1;; *) APK_ARGS+=("$arg");; esac; done
+
 say "Checking the device"
 count=$("$ADB" devices | awk 'NR>1 && $2=="device"' | wc -l | tr -d ' ')
 if [ -z "${ANDROID_SERIAL:-}" ] && [ "$count" != "1" ]; then
@@ -27,13 +31,29 @@ echo "screen $size, Android SDK $sdk, model $(sh getprop ro.product.model | tr -
 [ "$size" = "480x640" ] || die "This screen is $size, not the R1's 480x640. Refusing to continue on what may be another device."
 [ "${sdk:-0}" -ge 29 ] || die "Android 10 or newer is needed."
 
-APK=${1:-}
+say "Stock rabbitOS apps"
+RABBIT_APPS="tech.rabbit.r1launcher.r1 tech.rabbit.r1systemupdater tech.rabbit.customapps tech.rabbit.arcade tech.rabbit.r1browser tech.rabbit.dextest tech.rabbit.dextest2"
+found=""
+for p in $RABBIT_APPS; do "$ADB" shell pm path "$p" >/dev/null 2>&1 && found="$found $p"; done
+if [ -z "$found" ]; then echo "  none installed"
+else
+  echo "  leftovers:$found"
+  echo "  They can grab the screen and fight this app for the home slot."
+  if [ "$DISABLE_RABBIT" = "1" ]; then
+    for p in $found; do sh pm disable-user --user 0 "$p" || echo "  (could not disable $p)"; done
+  else
+    echo "  Re-run with --disable-rabbit to disable them (reversible: adb shell pm enable <package>)."
+  fi
+fi
+
+APK=${APK_ARGS[0]:-}
 if [ -z "$APK" ]; then
   local_apk=$(ls -t app/build/outputs/apk/shared/*.apk app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1 || true)
   if [ -n "$local_apk" ]; then APK=$local_apk
   else
     command -v gh >/dev/null || die "No APK given and no local build. Pass a path, build one, or install gh to download the release."
-    tmp=$(mktemp -d); gh release download --pattern '*.apk' --dir "$tmp" || die "Could not download a release APK."
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT INT TERM
+    gh release download --pattern '*.apk' --dir "$tmp" || die "Could not download a release APK."
     APK=$(ls "$tmp"/*.apk | head -1)
   fi
 fi
@@ -49,7 +69,7 @@ if ! out=$("$ADB" install -r "$APK" 2>&1); then
 fi
 
 say "Granting permissions"
-for p in RECORD_AUDIO CAMERA ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION POST_NOTIFICATIONS BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE READ_BASIC_PHONE_STATE; do
+for p in RECORD_AUDIO CAMERA ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION POST_NOTIFICATIONS BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE; do
   sh pm grant $PKG android.permission.$p 2>/dev/null || echo "  (skipped $p)"
 done
 sh cmd appops set $PKG SCHEDULE_EXACT_ALARM allow || true

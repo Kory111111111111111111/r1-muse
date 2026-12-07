@@ -54,4 +54,13 @@ internal object LocalClock {
     }
     @Synchronized fun restore(c:Context){if(!exact(c))return;val all=entries(c);val fixed=all.map{e->when{e.state=="ringing"->e.copy(state="off");e.state!="active"->e;e.kind=="timer"&&e.boot!=boot(c)->if(e.due<=System.currentTimeMillis())e.copy(state="off")else e.copy(boot=boot(c),elapsed=SystemClock.elapsedRealtime()+e.due-System.currentTimeMillis());e.kind=="alarm"&&e.due<System.currentTimeMillis()->if(e.weekdays)e.copy(due=LocalClockCommand.due(ClockCommand("alarm",hour=e.hour,minute=e.minute,weekdays=true),ZonedDateTime.now()))else e.copy(state="off");else->e}};save(c,fixed);fixed.filter{it.state=="active"}.forEach{runCatching{schedule(c,it)}}}
 }
-class ClockReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){if(i.action=="fire"){if(LocalClock.fire(c,i.data?.lastPathSegment?:return))c.startForegroundService(Intent(c,ClockRingService::class.java))}else if(i.action in setOf(Intent.ACTION_BOOT_COMPLETED,Intent.ACTION_MY_PACKAGE_REPLACED,Intent.ACTION_TIME_CHANGED,Intent.ACTION_TIMEZONE_CHANGED,AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED))LocalClock.restore(c)}}
+class ClockReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){if(i.action=="fire"){if(LocalClock.fire(c,i.data?.lastPathSegment?:return))c.startForegroundService(Intent(c,ClockRingService::class.java))}else if(i.action==AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED){if(LocalClock.exact(c))LocalClock.restore(c)else paused(c)}else if(i.action in setOf(Intent.ACTION_BOOT_COMPLETED,Intent.ACTION_MY_PACKAGE_REPLACED,Intent.ACTION_TIME_CHANGED,Intent.ACTION_TIMEZONE_CHANGED))LocalClock.restore(c)}}
+private fun paused(c:Context){
+    // The permission was taken away: Android already cancelled every scheduled alarm. Say so instead of dying quietly.
+    val nm=c.getSystemService(NotificationManager::class.java)
+    nm.createNotificationChannel(NotificationChannel("clock-paused","Alarms",NotificationManager.IMPORTANCE_HIGH))
+    nm.notify(7302,Notification.Builder(c,"clock-paused").setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+        .setContentTitle("Alarms are paused").setContentText("Re-enable the Alarms & reminders permission for Muse r1 to make them ring again.")
+        .setStyle(Notification.BigTextStyle().bigText("Re-enable the Alarms & reminders permission for Muse r1 to make them ring again."))
+        .setAutoCancel(true).build())
+}

@@ -62,6 +62,7 @@ class CredentialStore(private val context: Context) {
         val pending = File(context.filesDir, "pending-sdk-token")
         if (!pending.exists()) return
         try {
+            require(pending.length() in 1..16384) // size before read: a planted huge file must not OOM the start-up path
             val token = pending.readText().trim()
             require(token.isNotBlank() && token.length <= 16384)
             write(read().put("sdk_token", token))

@@ -32,10 +32,13 @@ class PairingServer(
     private val sdkTokenProvider: () -> String?,
     private val onProvisioned: (DeviceCredentials) -> Boolean,
     private val onStatus: (String) -> Unit,
+    private val onConfirmPeer: (peerAddress: String, respond: (Boolean) -> Unit) -> Unit = { _, respond -> respond(true) },
+    private val onRejected: () -> Unit = {},
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val assembler = BleFraming.Assembler()
     private val crypto = PairingCrypto(identity.deviceId, identity.nodeId, identity.mac)
+    private val gate = PairingGate()
     private val outgoing = ConcurrentLinkedQueue<ByteArray>()
     private var manager: BluetoothManager? = null
     private var server: BluetoothGattServer? = null
@@ -95,6 +98,7 @@ class PairingServer(
         running = false
         generation++
         provisioning = false
+        gate.onWindowClosed()
         scope.coroutineContext.cancelChildren()
         try { advertiser?.stopAdvertising(advertiseCallback) } catch (_: Exception) {}
         try { server?.close() } catch (_: Exception) {}
@@ -165,7 +169,7 @@ class PairingServer(
     }
 
     private fun respond(device: BluetoothDevice, id: Int, status: Int) { server?.sendResponse(device, id, status, 0, null) }
-    @Synchronized private fun clearSession() { generation++; provisioning = false; subscribed = false; peer = null; mtu = 23; assembler.reset(); crypto.reset(); outgoing.clear(); notifying = false; closeAfterDrain = false }
+    @Synchronized private fun clearSession() { generation++; provisioning = false; gate.onSessionReset(); subscribed = false; peer = null; mtu = 23; assembler.reset(); crypto.reset(); outgoing.clear(); notifying = false; closeAfterDrain = false }
 
     private fun handle(bytes: ByteArray) {
         val command = try { JSONObject(String(bytes, UTF_8)) } catch (_: Exception) { sendPlain("error_invalid_command"); return }
@@ -174,7 +178,7 @@ class PairingServer(
                 .put("device_id", identity.deviceId).put("mac", identity.mac).put("model", "hatch_link")
                 .put("version", "1.0.0").put("build_sha", "").put("network_ready", online())
                 .put("pairing_protocol", 5).put("pairing_auth", "none").put("pairing_auth_epoch", 0).put("pairing_policy", "confirm_app"))
-            "pairing_client_hello" -> try { generation++; provisioning = false; outgoing.clear(); send(crypto.hello(command)) } catch (_: PairingException) { sendPlain("error_pairing_invalid_hello") }
+            "pairing_client_hello" -> try { generation++; provisioning = false; gate.onSessionReset(); outgoing.clear(); send(crypto.hello(command)) } catch (_: PairingException) { sendPlain("error_pairing_invalid_hello") }
             "pairing_encrypted" -> try { handleEncrypted(crypto.decrypt(command)) } catch (_: PairingException) {
                 sendPlain("error_pairing_decrypt"); peer?.let { server?.cancelConnection(it) }
             }
@@ -190,15 +194,43 @@ class PairingServer(
         }
         when (command.optString("action")) {
             "pairing_client_finished" -> if (crypto.confirm(command)) {
-                val status = JSONObject().put("type", "status").put("status", "pairing_confirmed")
-                sdkTokenProvider()?.takeIf { it.isNotBlank() }?.let { status.put("sdk_token", it) }
-                sendEncrypted(status)
+                val addr = runCatching { peer?.address }.getOrNull().orEmpty()
+                val sessGen = generation
+                val token = gate.requireConfirm(addr, sessGen)
+                if (token == null) {
+                    sendConfirmed()
+                } else {
+                    crypto.extend()
+                    onStatus("Confirm on r1")
+                    onConfirmPeer(addr.ifBlank { "Bluetooth device" }) { allowed ->
+                        val reject = synchronized(this@PairingServer) {
+                            if (!running || !crypto.confirmed) return@synchronized false
+                            when (gate.resolve(token, sessGen, allowed)) {
+                                PairingGate.Decision.ALLOWED -> { crypto.extend(); sendConfirmed(); false }
+                                PairingGate.Decision.DENIED -> {
+                                    sendEncryptedStatus("error_pairing_rejected")
+                                    close()
+                                    true
+                                }
+                                PairingGate.Decision.STALE -> false
+                            }
+                        }
+                        if (reject) onRejected()
+                    }
+                }
             } else resetWithError()
-            "wifi_scan" -> if (crypto.confirmed) sendEncrypted(JSONObject().put("type", "wifi_scan_result").put("networks",
+            "wifi_scan" -> if (crypto.confirmed && gate.isApproved()) sendEncrypted(JSONObject().put("type", "wifi_scan_result").put("networks",
                 if (online()) JSONArray().put(JSONObject().put("ssid", "Current connection").put("rssi", -30).put("auth", "open")) else JSONArray()))
-            "provision_v2" -> if (crypto.confirmed) provision(command) else sendEncryptedStatus("error_pairing_confirm_required")
+                else sendEncryptedStatus("error_pairing_confirm_required")
+            "provision_v2" -> if (crypto.confirmed && gate.isApproved()) provision(command) else sendEncryptedStatus("error_pairing_confirm_required")
             else -> sendEncryptedStatus("error_unknown_action")
         }
+    }
+
+    @Synchronized private fun sendConfirmed() {
+        val status = JSONObject().put("type", "status").put("status", "pairing_confirmed")
+        sdkTokenProvider()?.takeIf { it.isNotBlank() }?.let { status.put("sdk_token", it) }
+        sendEncrypted(status)
     }
 
     @Synchronized private fun provision(command: JSONObject) {
@@ -241,9 +273,11 @@ class PairingServer(
     } catch (_: Exception) { false }
     private fun firstPartyApi(value: String) = try { java.net.URI(value).let { uri ->
         val host = uri.host?.lowercase()?.trimEnd('.') ?: return@let false
-        uri.scheme.equals("https", true) && uri.userInfo == null && (host == "api.muse.ai" || host.endsWith(".api.muse.ai"))
+        // Same rules MuseConnection enforces at connect time (https, no userinfo, standard port): credentials that
+        // cannot connect must be rejected here, or they are stored broken until the next re-pair.
+        uri.scheme.equals("https", true) && uri.userInfo == null && (uri.port == -1 || uri.port == 443) && (host == "api.muse.ai" || host.endsWith(".api.muse.ai"))
     } } catch (_: Exception) { false }
-    private fun firstPartyNoise(value: String) = value.lowercase().trimEnd('.').let { host -> host == "metaaivm.com" || host.endsWith(".metaaivm.com") || host == "muse.ai" || host.endsWith(".muse.ai") }
+    private fun firstPartyNoise(value: String) = value.lowercase().let { host -> host == "hatch.metaaivm.com" || host.endsWith(".metaaivm.com") || host.endsWith(".muse.ai") }
     private fun online(): Boolean = context.getSystemService(ConnectivityManager::class.java).let { cm -> cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true }
     private fun resetWithError() { crypto.reset(); sendPlain("error_pairing_decrypt"); peer?.let { server?.cancelConnection(it) } }
     private fun sendEncryptedStatus(status: String) { onStatus(status); sendEncrypted(JSONObject().put("type", "status").put("status", status)) }
