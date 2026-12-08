@@ -198,7 +198,7 @@ class MainActivity : MuseActivity() {
             .filter { it.activityInfo.packageName != packageName }.distinctBy { it.activityInfo.packageName }
             .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }.sortedBy { it.first.lowercase() }
         screen.showOverlay(SettingsPanel(this, MuseTheme.accentBright(this), {
-            if (apps.isEmpty()) listOf(SettingsRow("Apps", "No apps found") {}) else apps.map { (label, name) -> SettingsRow("Apps", label, { "\u203A" }) {
+            if (apps.isEmpty()) listOf(SettingsRow("Apps", "No apps found", kind = RowKind.ACTION) {}) else apps.map { (label, name) -> SettingsRow("Apps", label, kind = RowKind.NAV) {
                 packageManager.getLaunchIntentForPackage(name)?.let { leftForCamera = true; runCatching { startActivity(it) } } } }
         }, { screen.hideOverlay() }, "Apps"))
     }
@@ -543,30 +543,29 @@ class MainActivity : MuseActivity() {
             screen.settingsRows = {
                 val ui = getSharedPreferences("gadget_ui", MODE_PRIVATE)
                 listOf(
-                    SettingsRow("Device", "Sound", { if (quietMode) "Off" else "On" }) { quietButton.performClick() },
-                    SettingsRow("Device", "Wi-Fi and system") { leftForCamera = true; startActivity(Intent(Settings.ACTION_SETTINGS)) },
-                    SettingsRow("Appearance", "Theme", { if (AvatarSync.chosenColor(this) == null) "Muse's colour" else "Custom" }) {
+                    SettingsRow("Device", "Sound", { if (quietMode) "Off" else "On" }, icon = "sound", kind = RowKind.TOGGLE, checked = { !quietMode }) { quietButton.performClick() },
+                    SettingsRow("Device", "Wi-Fi and system", icon = "wifi", kind = RowKind.NAV) { leftForCamera = true; startActivity(Intent(Settings.ACTION_SETTINGS)) },
+                    SettingsRow("Device", "Bluetooth", icon = "bluetooth", kind = RowKind.NAV) { openBluetooth() },
+                    SettingsRow("Device", "Music controls", { if (screen.music.allowed) "On" else "Off" }, icon = "music", kind = RowKind.TOGGLE, checked = { screen.music.allowed }) {
+                        // Android only lets an app see what is playing once the owner switches this on.
+                        leftForCamera = true; startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) },
+                    SettingsRow("Appearance", "Theme", { if (AvatarSync.chosenColor(this) == null) "Muse's colour" else "Custom" }, icon = "theme", kind = RowKind.NAV, swatch = { MuseTheme.accentBright(this) }) {
                         screen.showOverlay(ThemePicker(this, AvatarSync.ownColor(this), AvatarSync.chosenColor(this)) { picked ->
                             val was = AvatarSync.chosenColor(this)
                             ui.edit().apply { if (picked == null) remove("theme_colour") else putInt("theme_colour", picked) }.apply()
                             screen.hideOverlay()
                             if (picked != was) applyTheme()
                         }) },
-                    SettingsRow("Appearance", "Screen timeout", { screenTimeoutLabel() }) {
+                    SettingsRow("Appearance", "Screen timeout", { screenTimeoutLabel() }, icon = "timeout", kind = RowKind.CHOICE) {
                         val steps = intArrayOf(30, 60, 120, 300, 0); val at = steps.indexOf(ui.getInt("screen_timeout", 120))
                         ui.edit().putInt("screen_timeout", steps[(at + 1).mod(steps.size)]).apply(); stayAwake() },
-                    SettingsRow("Device", "Bluetooth") { openBluetooth() },
-                    SettingsRow("Device", "Music controls", { if (screen.music.allowed) "On" else "Off" }) {
-                        // Android only lets an app see what is playing once the owner switches this on.
-                        leftForCamera = true; startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) },
-                    SettingsRow("Device", "Side button") { leftForCamera = true; startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                    SettingsRow("Device", "Side button tap", { sideTapLabel() }) { cycleSideTap() },
-                    SettingsRow("Device", "Side button double-tap", { sideDoubleTapLabel() }) { cycleSideDoubleTap() },
-                    SettingsRow("Device", "Setup check", { doctorSummary() }) { showSetupDoctor() },
-                    SettingsRow("Agent", "Muse's own voice", { if (museVoice) "On" else "Off" }) {
+                    SettingsRow("Side button", "Accessibility service", icon = "button", kind = RowKind.NAV) { leftForCamera = true; startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    SettingsRow("Side button", "Single tap", { sideTapLabel() }, icon = "tap", kind = RowKind.CHOICE) { cycleSideTap() },
+                    SettingsRow("Side button", "Double-tap", { sideDoubleTapLabel() }, icon = "double_tap", kind = RowKind.CHOICE) { cycleSideDoubleTap() },
+                    SettingsRow("Agent", "Muse's own voice", { if (museVoice) "On" else "Off" }, icon = "voice", kind = RowKind.TOGGLE, checked = { museVoice }) {
                         ui.edit().putBoolean("muse_voice", !museVoice).apply(); connection?.voiceReplies = museVoice },
-                    SettingsRow("Agent", "Reconnect to Muse", { if (connected) "Connected" else "Offline" }) { disconnect(); connect() },
-                    SettingsRow("Agent", "Refresh avatar", { avatarStatus }) {
+                    SettingsRow("Agent", "Reconnect to Muse", { if (connected) "Connected" else "Offline" }, icon = "link", kind = RowKind.STATUS) { disconnect(); connect() },
+                    SettingsRow("Agent", "Refresh avatar", { avatarStatus }, icon = "refresh", kind = RowKind.STATUS) {
                         val link = connection
                         if (link == null || !connected) { avatarStatus = "Not connected"; screen.refreshSettings(); return@SettingsRow }
                         getSharedPreferences("avatar_sync", MODE_PRIVATE).edit().remove("revision").apply()
@@ -582,9 +581,10 @@ class MainActivity : MuseActivity() {
                             screen.refreshSettings()
                         }
                     },
-                    SettingsRow("Security", "Pair with Muse again") { disconnect(); repairPairingRequested = true; startPairing() },
-                    SettingsRow("More", "Apps") { openApps() },
-                    SettingsRow("More", "Show all features") { ui.edit().putBoolean("simple", false).apply(); recreate() })
+                    SettingsRow("System", "Setup check", { doctorSummary() }, icon = "check", kind = RowKind.STATUS) { showSetupDoctor() },
+                    SettingsRow("System", "Pair with Muse again", icon = "pair", kind = RowKind.ACTION) { disconnect(); repairPairingRequested = true; startPairing() },
+                    SettingsRow("System", "Apps", icon = "apps", kind = RowKind.NAV) { openApps() },
+                    SettingsRow("System", "Show all features", icon = "sliders", kind = RowKind.NAV) { ui.edit().putBoolean("simple", false).apply(); recreate() })
             }
             screen.onToggleSound = { quietButton.performClick() }
             screen.isSoundOn = { !quietMode }

@@ -5,17 +5,22 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -24,67 +29,521 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.min
 
+/** Visual affordance for a settings row's trailing control. */
+internal enum class RowKind { NAV, TOGGLE, CHOICE, STATUS, ACTION }
+
 /** One line of the settings list. `value` is shown at the right and read again after each tap. */
-internal class SettingsRow(val group: String, val title: String, val value: () -> String = { "" }, val action: () -> Unit)
+internal class SettingsRow(
+    val group: String,
+    val title: String,
+    val value: () -> String = { "" },
+    val icon: String = "",
+    val kind: RowKind = RowKind.NAV,
+    val checked: (() -> Boolean)? = null,
+    val swatch: (() -> Int)? = null,
+    val action: () -> Unit,
+)
 
 /**
- * Local addition: the settings list, grouped as on the Muse Charm (Device, Agent, Security).
- * Plain rows; a tap runs the row's action and refreshes the values.
+ * Local addition: the settings list, grouped into tactile inset cards with a pinned header,
+ * semantic geometric icons, and distinct controls for toggles, choices, statuses, and navigation.
  */
 @SuppressLint("ViewConstructor")
-internal class SettingsPanel(context: Context, private var accent: Int, private val rows: () -> List<SettingsRow>,
-                             private val onBack: () -> Unit, private val heading: String = "Settings") : ScrollView(context) {
-    private val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+internal class SettingsPanel(
+    context: Context,
+    private var accent: Int,
+    private val rows: () -> List<SettingsRow>,
+    private val onBack: () -> Unit,
+    private val heading: String = "Settings",
+) : LinearLayout(context) {
+    private val scroller = ScrollView(context).apply {
+        isVerticalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+    }
+    private val list = LinearLayout(context).apply { orientation = VERTICAL }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun dpf(value: Float) = value * resources.displayMetrics.density
+
     init {
-        setBackgroundColor(MuseTheme.background); isVerticalScrollBarEnabled = false
-        addView(list, LayoutParams(-1, -2))
+        orientation = VERTICAL
+        setBackgroundColor(MuseTheme.background)
+        addView(buildHeader(), LayoutParams(-1, -2))
+        addView(View(context).apply { setBackgroundColor(MuseTheme.alpha(MuseTheme.panelStroke, 110)) }, LayoutParams(-1, dp(1).coerceAtLeast(1)))
+        scroller.addView(list, FrameLayoutParams(-1, -2))
+        addView(scroller, LayoutParams(-1, 0, 1f))
         rebuild()
     }
+
+    private fun FrameLayoutParams(w: Int, h: Int) = android.widget.FrameLayout.LayoutParams(w, h)
+
     fun applyTheme(value: Int) { if (accent != value) { accent = value; rebuild() } }
-    fun rebuild() {
-        val kept = scrollY
-        list.removeAllViews()
-        val head = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(14), dp(12), dp(6)) }
-        head.addView(TextView(context).apply {
-            text = "‹"; textSize = 26f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
-            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(MuseTheme.panel) }
-            setOnClickListener { onBack() }
-        }, LinearLayout.LayoutParams(dp(52), dp(44)))
-        head.addView(TextView(context).apply {
-            // The Charm heads its settings pages in spaced capitals.
-            text = heading.uppercase(); textSize = 15f; setTextColor(MuseTheme.ink); setPadding(dp(18), 0, 0, 0)
-            typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD); letterSpacing = .2f
-        })
-        list.addView(head)
-        var group = ""
-        for (row in rows()) {
-            if (row.group != group) {
-                group = row.group
-                list.addView(TextView(context).apply {
-                    text = group; textSize = 11f; typeface = MuseTheme.mono; letterSpacing = .18f; isAllCaps = true
-                    setTextColor(accent); setPadding(dp(22), dp(18), dp(22), dp(6))
-                })
+    fun scrollToTop() { scroller.scrollTo(0, 0) }
+    fun smoothScrollListBy(dy: Int) { scroller.smoothScrollBy(0, dy) }
+
+    private fun buildHeader(): View {
+        val head = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(16), dp(10))
+        }
+        val backNormal = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(MuseTheme.panel)
+            setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
+        }
+        val backPressed = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.rgb(40, 41, 40))
+            setStroke(dp(1).coerceAtLeast(1), MuseTheme.inkMuted)
+        }
+        val backBtn = LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), backPressed)
+                addState(intArrayOf(), backNormal)
             }
-            val line = LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(16), 0)
-                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(MuseTheme.panel) }
-                setOnClickListener {
-                    MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
-                    row.action(); postDelayed({ if (isAttachedToWindow) rebuild() }, 200)
+            addView(ChevronView(context, left = true, color = MuseTheme.ink), LayoutParams(dp(16), dp(16)))
+            setOnClickListener {
+                MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
+                onBack()
+            }
+        }
+        head.addView(backBtn, LayoutParams(dp(40), dp(40)))
+        head.addView(TextView(context).apply {
+            text = heading.uppercase()
+            textSize = 14f
+            setTextColor(MuseTheme.ink)
+            setPadding(dp(14), 0, 0, 0)
+            typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
+            letterSpacing = .22f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LayoutParams(0, -2, 1f))
+        return head
+    }
+
+    fun rebuild() {
+        val kept = scroller.scrollY
+        list.removeAllViews()
+        list.setPadding(dp(12), dp(4), dp(12), dp(24))
+
+        val groups = ArrayList<Pair<String, MutableList<SettingsRow>>>()
+        for (row in rows()) {
+            val last = groups.lastOrNull()
+            if (last != null && last.first == row.group) last.second.add(row)
+            else groups.add(row.group to mutableListOf(row))
+        }
+
+        groups.forEachIndexed { groupIndex, (groupName, groupRows) ->
+            if (groupName.isNotBlank()) {
+                val section = LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(6), dp(if (groupIndex == 0) 10 else 16), dp(6), dp(7))
+                }
+                section.addView(View(context).apply {
+                    background = GradientDrawable().apply {
+                        cornerRadius = dpf(2f)
+                        setColor(accent)
+                    }
+                }, LayoutParams(dp(5), dp(5)).apply { rightMargin = dp(8) })
+                section.addView(TextView(context).apply {
+                    text = groupName
+                    textSize = 10.5f
+                    typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
+                    letterSpacing = .18f
+                    isAllCaps = true
+                    setTextColor(MuseTheme.inkMuted)
+                })
+                list.addView(section)
+            }
+
+            val cardRadius = dpf(18f)
+            val card = LinearLayout(context).apply {
+                orientation = VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = cardRadius
+                    setColor(MuseTheme.panel)
+                    setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
+                }
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
+                    }
+                }
+                clipToOutline = true
+            }
+
+            groupRows.forEachIndexed { index, row ->
+                if (index > 0) {
+                    val divider = View(context).apply { setBackgroundColor(MuseTheme.alpha(MuseTheme.panelStroke, 95)) }
+                    card.addView(divider, LayoutParams(-1, dp(1).coerceAtLeast(1)).apply {
+                        leftMargin = dp(if (row.icon.isNotEmpty()) 54 else 16)
+                        rightMargin = dp(14)
+                    })
+                }
+                card.addView(buildRow(row), LayoutParams(-1, -2))
+            }
+
+            list.addView(card, LayoutParams(-1, -2))
+        }
+
+        scroller.post { if (isAttachedToWindow) scroller.scrollTo(0, kept) }
+    }
+
+    private fun buildRow(row: SettingsRow): View {
+        val line = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(52)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                    setColor(MuseTheme.alpha(MuseTheme.ink, 22))
+                })
+                addState(intArrayOf(), GradientDrawable().apply { setColor(Color.TRANSPARENT) })
+            }
+            setOnClickListener {
+                MuseTheme.haptic(this, if (row.kind == RowKind.TOGGLE) MuseTheme.Haptic.SELECT else MuseTheme.Haptic.TAP)
+                row.action()
+                postDelayed({ if (isAttachedToWindow) rebuild() }, 200)
+            }
+        }
+
+        if (row.icon.isNotEmpty()) {
+            val isOnToggle = row.kind == RowKind.TOGGLE && (row.checked?.invoke() ?: row.value().equals("On", ignoreCase = true))
+            val iconTint = if (isOnToggle) accent else MuseTheme.ink
+            val wellColor = if (isOnToggle) MuseTheme.alpha(accent, 34) else Color.rgb(34, 35, 34)
+            line.addView(
+                SettingsIconView(context, row.icon, iconTint, wellColor),
+                LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(12) },
+            )
+        }
+
+        line.addView(TextView(context).apply {
+            text = row.title
+            textSize = 15f
+            typeface = MuseTheme.sans
+            setTextColor(MuseTheme.ink)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+
+        val valueText = row.value().trim()
+        when (row.kind) {
+            RowKind.TOGGLE -> {
+                val on = row.checked?.invoke() ?: valueText.equals("On", ignoreCase = true)
+                line.addView(TogglePillView(context, on, accent), LayoutParams(dp(42), dp(24)))
+            }
+            RowKind.CHOICE -> {
+                if (valueText.isNotEmpty()) {
+                    line.addView(TextView(context).apply {
+                        text = valueText
+                        textSize = 12f
+                        typeface = MuseTheme.mono
+                        setTextColor(MuseTheme.ink)
+                        setPadding(dp(10), dp(4), dp(10), dp(4))
+                        maxLines = 1
+                        background = GradientDrawable().apply {
+                            cornerRadius = dpf(10f)
+                            setColor(Color.rgb(34, 35, 34))
+                            setStroke(dp(1).coerceAtLeast(1), MuseTheme.alpha(MuseTheme.panelStroke, 170))
+                        }
+                    })
                 }
             }
-            line.addView(View(context).apply {
-                background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(accent) }
-            }, LinearLayout.LayoutParams(dp(12), dp(12)))
-            line.addView(TextView(context).apply {
-                text = row.title; textSize = 17f; setTextColor(MuseTheme.ink); setPadding(dp(14), 0, 0, 0); maxLines = 1
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            line.addView(TextView(context).apply { text = row.value(); textSize = 15f; setTextColor(MuseTheme.inkMuted) })
-            list.addView(line, LinearLayout.LayoutParams(-1, dp(54)).apply { leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(6) })
+            RowKind.STATUS -> {
+                if (valueText.isNotEmpty()) {
+                    val statusColor = statusDotColor(valueText)
+                    val badge = LinearLayout(context).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(9), dp(4), dp(9), dp(4))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dpf(10f)
+                            setColor(Color.rgb(30, 31, 30))
+                            setStroke(dp(1).coerceAtLeast(1), MuseTheme.alpha(MuseTheme.panelStroke, 140))
+                        }
+                    }
+                    badge.addView(View(context).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(statusColor)
+                        }
+                    }, LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(6) })
+                    badge.addView(TextView(context).apply {
+                        text = valueText
+                        textSize = 11.5f
+                        typeface = MuseTheme.mono
+                        setTextColor(if (statusColor == MuseTheme.inkMuted) MuseTheme.inkMuted else MuseTheme.ink)
+                        maxLines = 1
+                    })
+                    line.addView(badge)
+                } else {
+                    line.addView(ChevronView(context, left = false, color = MuseTheme.inkMuted), LayoutParams(dp(14), dp(14)))
+                }
+            }
+            RowKind.NAV, RowKind.ACTION -> {
+                row.swatch?.invoke()?.let { swatchColor ->
+                    line.addView(SwatchView(context, swatchColor), LayoutParams(dp(14), dp(14)).apply { rightMargin = dp(8) })
+                }
+                if (valueText.isNotEmpty() && valueText != "\u203A") {
+                    line.addView(TextView(context).apply {
+                        text = valueText
+                        textSize = 13f
+                        typeface = MuseTheme.sans
+                        setTextColor(MuseTheme.inkMuted)
+                        maxLines = 1
+                    }, LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+                }
+                line.addView(ChevronView(context, left = false, color = MuseTheme.inkMuted), LayoutParams(dp(14), dp(14)))
+            }
         }
-        list.addView(View(context), LinearLayout.LayoutParams(-1, dp(24)))
-        post { if (isAttachedToWindow) scrollTo(0, kept) }
+        return line
+    }
+
+    private fun statusDotColor(label: String): Int {
+        val lower = label.lowercase()
+        return when {
+            lower == "ok" || lower == "connected" || lower == "up to date" || lower == "paired" -> Color.rgb(74, 222, 128)
+            lower.contains("check") || lower.contains("pair") || lower.contains("search") -> Color.rgb(251, 191, 36)
+            lower.contains("could not") || lower.contains("issue") || lower.contains("fix") || lower.contains("missing") -> Color.rgb(248, 113, 113)
+            else -> MuseTheme.inkMuted
+        }
+    }
+}
+
+@SuppressLint("ViewConstructor")
+private class ChevronView(context: Context, private val left: Boolean, color: Int) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val path = Path()
+    override fun onDraw(canvas: Canvas) {
+        val d = resources.displayMetrics.density
+        paint.strokeWidth = 2.1f * d
+        val cx = width / 2f
+        val cy = height / 2f
+        val dx = width * .18f
+        val dy = height * .30f
+        path.rewind()
+        if (left) {
+            path.moveTo(cx + dx, cy - dy)
+            path.lineTo(cx - dx, cy)
+            path.lineTo(cx + dx, cy + dy)
+        } else {
+            path.moveTo(cx - dx, cy - dy)
+            path.lineTo(cx + dx, cy)
+            path.lineTo(cx - dx, cy + dy)
+        }
+        canvas.drawPath(path, paint)
+    }
+}
+
+@SuppressLint("ViewConstructor")
+private class TogglePillView(context: Context, private val on: Boolean, private val accent: Int) : View(context) {
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val rect = RectF()
+    override fun onDraw(canvas: Canvas) {
+        val d = resources.displayMetrics.density
+        val pad = 1f * d
+        rect.set(pad, pad, width - pad, height - pad)
+        val r = rect.height() / 2f
+        fill.color = if (on) accent else Color.rgb(36, 37, 36)
+        canvas.drawRoundRect(rect, r, r, fill)
+        if (!on) {
+            stroke.color = MuseTheme.panelStroke
+            stroke.strokeWidth = 1.1f * d
+            canvas.drawRoundRect(rect, r, r, stroke)
+        }
+        val thumbR = rect.height() * .34f
+        val thumbX = if (on) rect.right - r else rect.left + r
+        fill.color = if (on) MuseTheme.onAccent(accent) else MuseTheme.inkMuted
+        canvas.drawCircle(thumbX, rect.centerY(), thumbR, fill)
+    }
+}
+
+@SuppressLint("ViewConstructor")
+private class SwatchView(context: Context, private val swatchColor: Int) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(canvas: Canvas) {
+        val d = resources.displayMetrics.density
+        val r = min(width, height) / 2f - 1.2f * d
+        paint.style = Paint.Style.FILL
+        paint.color = swatchColor
+        canvas.drawCircle(width / 2f, height / 2f, r, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.2f * d
+        paint.color = MuseTheme.alpha(MuseTheme.ink, 180)
+        canvas.drawCircle(width / 2f, height / 2f, r, paint)
+    }
+}
+
+@SuppressLint("ViewConstructor")
+private class SettingsIconView(
+    context: Context,
+    private val icon: String,
+    private val tint: Int,
+    private val wellColor: Int,
+) : View(context) {
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = wellColor }
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = tint
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val path = Path()
+    private val rect = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        val d = resources.displayMetrics.density
+        rect.set(0f, 0f, width.toFloat(), height.toFloat())
+        canvas.drawRoundRect(rect, 9f * d, 9f * d, fill)
+
+        val cx = width / 2f
+        val cy = height / 2f
+        val u = min(width, height) / 30f
+        ink.strokeWidth = 1.75f * u
+        ink.style = Paint.Style.STROKE
+        ink.color = tint
+
+        when (icon) {
+            "sound" -> {
+                path.rewind()
+                path.moveTo(cx - 6.2f * u, cy - 2.2f * u)
+                path.lineTo(cx - 3.2f * u, cy - 2.2f * u)
+                path.lineTo(cx + 0.4f * u, cy - 5.4f * u)
+                path.lineTo(cx + 0.4f * u, cy + 5.4f * u)
+                path.lineTo(cx - 3.2f * u, cy + 2.2f * u)
+                path.lineTo(cx - 6.2f * u, cy + 2.2f * u)
+                path.close()
+                canvas.drawPath(path, ink)
+                canvas.drawArc(cx - 1.5f * u, cy - 3.8f * u, cx + 4.4f * u, cy + 3.8f * u, -48f, 96f, false, ink)
+                canvas.drawArc(cx - 1.5f * u, cy - 6.4f * u, cx + 7.2f * u, cy + 6.4f * u, -44f, 88f, false, ink)
+            }
+            "wifi" -> {
+                for (ring in 1..3) {
+                    val r = 2.6f * u * ring
+                    canvas.drawArc(cx - r, cy + 4.5f * u - r, cx + r, cy + 4.5f * u + r, -135f, 90f, false, ink)
+                }
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(cx, cy + 4.5f * u, 1.2f * u, ink)
+            }
+            "bluetooth" -> {
+                path.rewind()
+                path.moveTo(cx - 3.4f * u, cy - 3.4f * u)
+                path.lineTo(cx + 3.8f * u, cy + 3.2f * u)
+                path.lineTo(cx, cy + 6.6f * u)
+                path.lineTo(cx, cy - 6.6f * u)
+                path.lineTo(cx + 3.8f * u, cy - 3.2f * u)
+                path.lineTo(cx - 3.4f * u, cy + 3.4f * u)
+                canvas.drawPath(path, ink)
+            }
+            "music" -> {
+                canvas.drawLine(cx - 2.2f * u, cy + 4.2f * u, cx - 2.2f * u, cy - 4.4f * u, ink)
+                canvas.drawLine(cx + 4.4f * u, cy + 2.8f * u, cx + 4.4f * u, cy - 5.6f * u, ink)
+                canvas.drawLine(cx - 2.2f * u, cy - 4.4f * u, cx + 4.4f * u, cy - 5.6f * u, ink)
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(cx - 4.0f * u, cy + 4.4f * u, 2.0f * u, ink)
+                canvas.drawCircle(cx + 2.6f * u, cy + 3.0f * u, 2.0f * u, ink)
+            }
+            "theme" -> {
+                canvas.drawCircle(cx, cy, 6.2f * u, ink)
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(cx - 2.2f * u, cy - 1.8f * u, 1.25f * u, ink)
+                canvas.drawCircle(cx + 2.2f * u, cy - 1.8f * u, 1.25f * u, ink)
+                canvas.drawCircle(cx, cy + 2.2f * u, 1.25f * u, ink)
+            }
+            "timeout" -> {
+                canvas.drawCircle(cx, cy, 6.4f * u, ink)
+                canvas.drawLine(cx, cy, cx, cy - 3.6f * u, ink)
+                canvas.drawLine(cx, cy, cx + 2.8f * u, cy + 1.8f * u, ink)
+            }
+            "button" -> {
+                canvas.drawRoundRect(cx - 4.2f * u, cy - 6.4f * u, cx + 4.2f * u, cy + 6.4f * u, 3.6f * u, 3.6f * u, ink)
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(cx, cy, 1.6f * u, ink)
+            }
+            "tap" -> {
+                canvas.drawCircle(cx, cy, 5.6f * u, ink)
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(cx, cy, 2.2f * u, ink)
+            }
+            "double_tap" -> {
+                canvas.drawCircle(cx - 3.0f * u, cy, 3.2f * u, ink)
+                canvas.drawCircle(cx + 3.0f * u, cy, 3.2f * u, ink)
+            }
+            "check" -> {
+                canvas.drawCircle(cx, cy, 6.4f * u, ink)
+                path.rewind()
+                path.moveTo(cx - 3.0f * u, cy + 0.2f * u)
+                path.lineTo(cx - 0.8f * u, cy + 2.6f * u)
+                path.lineTo(cx + 3.4f * u, cy - 2.4f * u)
+                canvas.drawPath(path, ink)
+            }
+            "voice" -> {
+                val heights = floatArrayOf(4.2f, 8.6f, 12.2f, 7.6f, 4.4f)
+                for (i in heights.indices) {
+                    val x = cx - 5.6f * u + i * 2.8f * u
+                    canvas.drawLine(x, cy - heights[i] * u / 2f, x, cy + heights[i] * u / 2f, ink)
+                }
+            }
+            "link" -> {
+                canvas.drawRoundRect(cx - 6.6f * u, cy - 2.8f * u, cx + 0.8f * u, cy + 2.8f * u, 2.8f * u, 2.8f * u, ink)
+                canvas.drawRoundRect(cx - 0.8f * u, cy - 2.8f * u, cx + 6.6f * u, cy + 2.8f * u, 2.8f * u, 2.8f * u, ink)
+            }
+            "refresh" -> {
+                canvas.drawArc(cx - 5.8f * u, cy - 5.8f * u, cx + 5.8f * u, cy + 5.8f * u, -60f, 290f, false, ink)
+                path.rewind()
+                path.moveTo(cx + 2.2f * u, cy - 6.8f * u)
+                path.lineTo(cx + 5.8f * u, cy - 4.6f * u)
+                path.lineTo(cx + 3.2f * u, cy - 1.6f * u)
+                canvas.drawPath(path, ink)
+            }
+            "pair" -> {
+                canvas.drawCircle(cx - 2.8f * u, cy, 3.2f * u, ink)
+                canvas.drawLine(cx + 0.4f * u, cy, cx + 6.4f * u, cy, ink)
+                canvas.drawLine(cx + 4.0f * u, cy, cx + 4.0f * u, cy + 2.4f * u, ink)
+                canvas.drawLine(cx + 6.2f * u, cy, cx + 6.2f * u, cy + 2.4f * u, ink)
+            }
+            "apps" -> {
+                val s = 4.2f * u; val g = 1.4f * u; val r = 1.2f * u
+                canvas.drawRoundRect(cx - s - g / 2f, cy - s - g / 2f, cx - g / 2f, cy - g / 2f, r, r, ink)
+                canvas.drawRoundRect(cx + g / 2f, cy - s - g / 2f, cx + s + g / 2f, cy - g / 2f, r, r, ink)
+                canvas.drawRoundRect(cx - s - g / 2f, cy + g / 2f, cx - g / 2f, cy + s + g / 2f, r, r, ink)
+                canvas.drawRoundRect(cx + g / 2f, cy + g / 2f, cx + s + g / 2f, cy + s + g / 2f, r, r, ink)
+            }
+            "sliders" -> {
+                canvas.drawLine(cx - 6f * u, cy - 3.2f * u, cx + 6f * u, cy - 3.2f * u, ink)
+                canvas.drawLine(cx - 6f * u, cy + 3.2f * u, cx + 6f * u, cy + 3.2f * u, ink)
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(cx - 2.0f * u, cy - 3.2f * u, 2.0f * u, ink)
+                canvas.drawCircle(cx + 2.2f * u, cy + 3.2f * u, 2.0f * u, ink)
+            }
+            "phone" -> {
+                canvas.drawRoundRect(cx - 4.0f * u, cy - 6.4f * u, cx + 4.0f * u, cy + 6.4f * u, 1.8f * u, 1.8f * u, ink)
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(cx, cy + 4.0f * u, 0.9f * u, ink)
+            }
+            "speaker" -> {
+                canvas.drawRoundRect(cx - 4.4f * u, cy - 6.4f * u, cx + 4.4f * u, cy + 6.4f * u, 2.0f * u, 2.0f * u, ink)
+                canvas.drawCircle(cx, cy + 1.8f * u, 2.2f * u, ink)
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(cx, cy - 3.4f * u, 1.0f * u, ink)
+            }
+            "search" -> {
+                canvas.drawCircle(cx - 1.2f * u, cy - 1.2f * u, 4.4f * u, ink)
+                canvas.drawLine(cx + 2.0f * u, cy + 2.0f * u, cx + 5.8f * u, cy + 5.8f * u, ink)
+            }
+            "forget" -> {
+                canvas.drawLine(cx - 4.4f * u, cy - 4.4f * u, cx + 4.4f * u, cy + 4.4f * u, ink)
+                canvas.drawLine(cx + 4.4f * u, cy - 4.4f * u, cx - 4.4f * u, cy + 4.4f * u, ink)
+            }
+            else -> {
+                canvas.drawCircle(cx, cy, 4.2f * u, ink)
+            }
+        }
     }
 }
 

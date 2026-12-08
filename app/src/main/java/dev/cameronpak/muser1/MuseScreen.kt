@@ -380,7 +380,7 @@ internal class MuseScreen(
         }
     }
     /** Redraw the settings list in place, for a row whose value changed by itself. */
-    fun refreshSettings() { if (page == 2 && settingsPanel.parent != null) { val at = settingsPanel.scrollY; settingsPanel.rebuild(); settingsPanel.post { settingsPanel.scrollTo(0, at) } } }
+    fun refreshSettings() { if (page == 2 && settingsPanel.parent != null) settingsPanel.rebuild() }
     private fun setPage(next: Int) {
         val target = next.coerceIn(-1, 3) // -1 conversation, 0 the Muse, 1 toys, 2 settings, 3 voice notes
         if (!simple || page == target) return
@@ -400,7 +400,7 @@ internal class MuseScreen(
         } else if (toys.parent != null) toys.visibility = View.GONE
         if (page == 2) {
             if (settingsPanel.parent == null) addView(settingsPanel, indexOfChild(volume))
-            settingsPanel.rebuild(); settingsPanel.scrollTo(0, 0); settingsPanel.visibility = View.VISIBLE; rise(settingsPanel)
+            settingsPanel.rebuild(); settingsPanel.scrollToTop(); settingsPanel.visibility = View.VISIBLE; rise(settingsPanel)
         } else if (settingsPanel.parent != null) settingsPanel.visibility = View.GONE
         if (page == 3) {
             if (voiceNotes.parent == null) addView(voiceNotes, indexOfChild(volume))
@@ -941,13 +941,14 @@ internal class MuseScreen(
             if (move) {
                 when (val current = overlay) {
                     is ThemePicker -> current.stepTheme(direction)
+                    is SettingsPanel -> current.smoothScrollListBy(direction * dp(54))
                     is ScrollView -> current.smoothScrollBy(0, direction * dp(54))
                 }
             }
             return true
         }
         if (page == 2 && settingsPanel.parent != null) {
-            if (move) settingsPanel.smoothScrollBy(0, direction * dp(54))
+            if (move) settingsPanel.smoothScrollListBy(direction * dp(54))
             return true
         }
         if (!conversation || !scroll.isShown) return false

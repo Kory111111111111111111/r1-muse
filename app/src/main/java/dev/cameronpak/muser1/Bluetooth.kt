@@ -75,26 +75,27 @@ internal class BluetoothPage(private val context: Context, accent: Int, onBack: 
         if (ok) say("Forgot " + device.name) else { say("Android would not forget it from here"); openSystem() }
     }
     private fun rows(): List<SettingsRow> {
-        val bluetooth = adapter ?: return listOf(SettingsRow("Bluetooth", "Not available on this device") {})
-        if (!granted) return listOf(SettingsRow("Bluetooth", "Allow Bluetooth", { "Tap" }) { askPermission() })
+        val bluetooth = adapter ?: return listOf(SettingsRow("Bluetooth", "Not available on this device", icon = "bluetooth", kind = RowKind.ACTION) {})
+        if (!granted) return listOf(SettingsRow("Bluetooth", "Allow Bluetooth", { "Tap" }, icon = "bluetooth", kind = RowKind.CHOICE) { askPermission() })
         val on = bluetooth.isEnabled
-        val list = mutableListOf(SettingsRow("Bluetooth", "Bluetooth", { if (bluetooth.isEnabled) "On" else "Off" }) {
+        val list = mutableListOf(SettingsRow("Bluetooth", "Bluetooth", { if (bluetooth.isEnabled) "On" else "Off" }, icon = "bluetooth", kind = RowKind.TOGGLE, checked = { bluetooth.isEnabled }) {
             if (!bluetooth.isEnabled) runCatching { context.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } else openSystem()
         })
         if (!on) return list
         val paired = runCatching { bluetooth.bondedDevices.toList() }.getOrDefault(emptyList())
         fun group(device: BluetoothDevice) = when (device.bluetoothClass?.majorDeviceClass) {
             BluetoothClass.Device.Major.PHONE -> "Phones"; BluetoothClass.Device.Major.AUDIO_VIDEO -> "Speakers"; else -> "Other devices" }
+        fun iconFor(name: String) = when (name) { "Phones" -> "phone"; "Speakers" -> "speaker"; else -> "bluetooth" }
         for (name in listOf("Phones", "Speakers", "Other devices")) for (device in paired.filter { group(it) == name }) {
-            list += SettingsRow(name, device.name ?: device.address, { if (connected(device)) "Connected" else "Paired" }) { opened = if (opened == device.address) null else device.address }
+            list += SettingsRow(name, device.name ?: device.address, { if (connected(device)) "Connected" else "Paired" }, icon = iconFor(name), kind = RowKind.STATUS) { opened = if (opened == device.address) null else device.address }
             if (opened == device.address) {
-                list += SettingsRow(name, "Connect", { "\u203A" }) { connect(device) }
-                list += SettingsRow(name, "Forget device", { "\u203A" }) { forget(device); opened = null }
+                list += SettingsRow(name, "Connect", icon = "link", kind = RowKind.ACTION) { connect(device) }
+                list += SettingsRow(name, "Forget device", icon = "forget", kind = RowKind.ACTION) { forget(device); opened = null }
             }
         }
         val fresh = found.values.filter { device -> paired.none { it.address == device.address } }
-        if (fresh.isEmpty()) list += SettingsRow("Available devices", if (bluetooth.isDiscovering) "Searching for devices" else "Search again", { "" }) { search() }
-        for (device in fresh) list += SettingsRow("Available devices", device.name ?: device.address, { if (device.bondState == BluetoothDevice.BOND_BONDING) "Pairing" else "Pair" }) {
+        if (fresh.isEmpty()) list += SettingsRow("Available devices", if (bluetooth.isDiscovering) "Searching for devices" else "Search again", icon = "search", kind = RowKind.ACTION) { search() }
+        for (device in fresh) list += SettingsRow("Available devices", device.name ?: device.address, { if (device.bondState == BluetoothDevice.BOND_BONDING) "Pairing" else "Pair" }, icon = "bluetooth", kind = RowKind.CHOICE) {
             runCatching { bluetooth.cancelDiscovery(); device.createBond() }
         }
         return list
