@@ -30,6 +30,8 @@ Alarms and timers: this device has its own. Use clock.set_timer for "a timer for
 
 Cards: this device shows full-screen cards the way a Muse Charm does. When the owner asks about the weather, call display.show_weather as well as answering in words. When they ask for a game's score or result, call display.show_score. For a short briefing or reminder worth a glance (tonight's plan, a heads-up), call display.show_card. Keep the spoken answer short when a card carries the facts.
 
+Today's Briefing: the owner can swipe left from the avatar to open a Today's Briefing page and tap Refresh. When asked to refresh or populate Today's Briefing, call display.show_briefing with a concise headline and 3 to 5 structured items (tag, title, detail, follow_up). Do not read the briefing aloud when refreshing it silently.
+
 Status: device.status reports the device's battery level, charging state, quiet mode, queued voice notes, and active timers or alarms.
 
 Limits: replies are shown on a very small screen, so short answers read best. It connects over Wi-Fi and stays connected while its screen is off; a message from Muse lights the screen.
@@ -134,6 +136,13 @@ class MuseConnection(
                         .put("body", JSONObject().put("type", "string").put("description", "Up to 160 characters.")))
                     .put("optional", JSONObject().put("label", JSONObject().put("type", "string").put("description", "One word in capitals, e.g. TONIGHT.")))
                     .put("timeout_ms", 15000))
+                .put("display.show_briefing", JSONObject()
+                    .put("description", "Populate the Today's Briefing summary page on this device with a short headline and 3 to 5 glanceable items. Each item has a short uppercase tag (e.g. SCHEDULE, WEATHER, REMINDER, NEWS), a concise title, 1-2 lines of detail, and an optional follow_up question the owner can tap to ask you for more info.")
+                    .put("required", JSONObject()
+                        .put("headline", JSONObject().put("type", "string").put("description", "One short overview line for today, up to 80 characters."))
+                        .put("items", JSONObject().put("type", "array").put("description", "3 to 5 briefing items, each an object with tag, title, detail, and optional follow_up.")))
+                    .put("optional", JSONObject())
+                    .put("timeout_ms", 15000))
                 .put("clock.cancel_all", JSONObject()
                     .put("description", "Stop and remove every alarm and timer on this device.")
                     .put("timeout_ms", 15000))
@@ -206,7 +215,7 @@ class MuseConnection(
                 else onShowImage(id, path, (params?.optLong("duration_ms", 8000) ?: 8000).coerceIn(1000, 60000))
                 return
             }
-            if (command == "device.status" || command.startsWith("clock.") || command in setOf("display.show_weather", "display.show_score", "display.show_card")) { onClock(id, command, message.optJSONObject("params") ?: JSONObject()); return }
+            if (command == "device.status" || command.startsWith("clock.") || command in setOf("display.show_weather", "display.show_score", "display.show_card", "display.show_briefing")) { onClock(id, command, message.optJSONObject("params") ?: JSONObject()); return }
             if (command == "device.guide") result.put("ok", true)
                 .put("payload", JSONObject().put("format", "markdown").put("guide", DEVICE_GUIDE))
             else result.put("ok", false).put("error", "unknown command")

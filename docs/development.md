@@ -25,7 +25,8 @@ device from firing them, pass the per-install key readable only over `adb shell 
 Names: `tumble`, `celebrate`, `wake`, `work` (`--es text` for the task name), `tray`, `options`, `rest`, `lock`,
 `pill`, `news`, `say` and `outside` (`--es text '...'`), `pics`, `cards`, `music`, `musiccard`, `bluetooth`, `apps`,
 `alarm`, `theme`, `timer` (`--ei n` seconds), `weather` (`--es text 'Light rain'`, `--ei n 1` for night), `score`,
-`briefing`. `say` sends a real message to Muse.
+`briefing` (draws the small full-screen card; the Today's Briefing page is fed by the `display.show_briefing`
+command, not a hook). `say` sends a real message to Muse.
 
 Log tag: `MuseR1`.
 

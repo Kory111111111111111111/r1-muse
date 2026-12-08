@@ -248,7 +248,7 @@ internal class MuseScreen(
     fun hideOptions() { removeCallbacks(optionsTimeout); if (optionsBox.visibility != View.GONE) { optionsBox.visibility = View.GONE; optionsBox.removeAllViews() } }
     var onToggleSound: () -> Unit = {}
     var isSoundOn: () -> Boolean = { true }
-    // Pages, as on Meta's gadget firmware: conversation | Muse | toys.
+    // Pages, as on Meta's gadget firmware: conversation | Muse | toys | settings | voice notes | briefing.
     private var page = 0
     private val toys by lazy { Toys(context, themeAccent).also {
         it.onBack = { setPage(0) }; it.onCamera = { setPage(0); onCamera() }; it.onSound = { onToggleSound() }
@@ -272,8 +272,45 @@ internal class MuseScreen(
     private val markdownLink = Regex("""\[([^\]\n]{1,80})]\((https?://[^)\s]+)\)""")
     private val bareLink = Regex("""https?://[^\s)\]>]+""")
     private var linkDownX = 0f; private var linkDownY = 0f; private var linkDownAt = 0L
+    private var summaryPanelReady = false
+    private var cachedBriefing: BriefingSnapshot? = null
+    private var briefingLoading = false
+    private var briefingLoadingLabel: String? = null
+    private var briefingError: String? = null
+    var onRefreshBriefing: () -> Unit = {}
+    var onAskBriefingItem: (BriefingItem) -> Unit = {}
+    var onUpdateBriefingItem: (BriefingItem) -> Unit = {}
     private val settingsPanel by lazy { SettingsPanel(context, themeAccentBright, { settingsRows() }, { setPage(0) }).also { it.visibility = View.GONE } }
     private val voiceNotes by lazy { VoiceNotes(context).also { voiceNotesReady = true; it.onBack = { setPage(0) }; it.onDone = { wav -> setPage(0); onVoiceNote(wav) }; it.onDiscardQueued = { onDiscardQueuedNotes() }; it.queuedCount = queuedNotesCount; it.visibility = View.GONE } }
+    private val summaryPanel by lazy {
+        SummaryPanel(
+            context,
+            themeAccentBright,
+            onBack = { setPage(0) },
+            onRefresh = { onRefreshBriefing() },
+            onAskMore = { item ->
+                chatAuto = false
+                setPage(-1)
+                onAskBriefingItem(item)
+            },
+            onUpdateItem = { item ->
+                chatAuto = false
+                setPage(-1)
+                onUpdateBriefingItem(item)
+            },
+        ).also {
+            summaryPanelReady = true
+            it.update(cachedBriefing, briefingLoading, briefingError, briefingLoadingLabel)
+            it.visibility = View.GONE
+        }
+    }
+    fun setBriefing(snapshot: BriefingSnapshot?, loading: Boolean, error: String? = null, statusLabel: String? = null) {
+        cachedBriefing = snapshot
+        briefingLoading = loading
+        briefingLoadingLabel = statusLabel
+        briefingError = error
+        if (summaryPanelReady) summaryPanel.update(snapshot, loading, error, statusLabel)
+    }
     private var readerOpen = false
     private var hasHistoryNow = false
     private var captionSource = ""
@@ -381,8 +418,15 @@ internal class MuseScreen(
     }
     /** Redraw the settings list in place, for a row whose value changed by itself. */
     fun refreshSettings() { if (page == 2 && settingsPanel.parent != null) settingsPanel.rebuild() }
+    private fun slideInFromRight(view: View) {
+        view.animate().cancel()
+        view.alpha = 0f
+        view.translationX = dp(48).toFloat()
+        view.animate().alpha(1f).translationX(0f).setDuration(MuseTheme.Motion.BASE.toLong())
+            .setInterpolator(DecelerateInterpolator()).start()
+    }
     private fun setPage(next: Int) {
-        val target = next.coerceIn(-1, 3) // -1 conversation, 0 the Muse, 1 toys, 2 settings, 3 voice notes
+        val target = next.coerceIn(-1, 4) // -1 conversation, 0 the Muse, 1 toys, 2 settings, 3 voice notes, 4 today's briefing
         if (!simple || page == target) return
         page = target
         readerOpen = page == -1
@@ -406,6 +450,10 @@ internal class MuseScreen(
             if (voiceNotes.parent == null) addView(voiceNotes, indexOfChild(volume))
             voiceNotes.picture = avatar.stillBitmap(); voiceNotes.visibility = View.VISIBLE; rise(voiceNotes)
         } else if (voiceNotes.parent != null) voiceNotes.visibility = View.GONE
+        if (page == 4) {
+            if (summaryPanel.parent == null) addView(summaryPanel, indexOfChild(volume))
+            summaryPanel.scrollToTop(); summaryPanel.visibility = View.VISIBLE; slideInFromRight(summaryPanel)
+        } else if (summaryPanelReady && summaryPanel.parent != null) summaryPanel.visibility = View.GONE
         optionsBox.visibility = if (page == 0 && optionsBox.childCount > 0) View.VISIBLE else View.GONE
         avatar.visibility = if (page >= 1) View.INVISIBLE else View.VISIBLE
         avatarVideo.visibility = if (page >= 1 || AvatarSync.clip(context, "idle") == null) View.GONE else View.VISIBLE
@@ -419,13 +467,22 @@ internal class MuseScreen(
     }
     private val pageGesture = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onFling(start: MotionEvent?, end: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (!simple || start == null || page >= 1) return false // those pages have their own back buttons
+            if (!simple || start == null || (page in 1..3)) return false // those pages have their own back buttons
             val dx = end.x - start.x; val dy = end.y - start.y
             if (page == 0) {
+                val trayOpen = tray.parent != null && tray.visibility == View.VISIBLE
+                if (!trayOpen && !hasOptions && kotlin.math.abs(dx) >= dp(60) && kotlin.math.abs(dx) > 1.5f * kotlin.math.abs(dy)) {
+                    if (dx < 0) { setPage(4); return true }
+                    chatAuto = false; setPage(-1); return true
+                }
                 // Swipe up from the lower half for the controls, down to put them away.
                 if (kotlin.math.abs(dy) < dp(60) || kotlin.math.abs(dy) < 1.5f * kotlin.math.abs(dx)) return false
                 if (dy < 0 && start.y > height * .45f && !hasOptions) { openTray(); return true }
                 if (dy > 0) { if (hasOptions) hideOptions() else closeTray(); return true }
+                return false
+            }
+            if (page == 4) {
+                if (dx > dp(70) && kotlin.math.abs(dx) > 2 * kotlin.math.abs(dy)) { setPage(0); return true }
                 return false
             }
             if (kotlin.math.abs(dx) < dp(70) || kotlin.math.abs(dx) < 2 * kotlin.math.abs(dy)) return false
@@ -949,6 +1006,10 @@ internal class MuseScreen(
         }
         if (page == 2 && settingsPanel.parent != null) {
             if (move) settingsPanel.smoothScrollListBy(direction * dp(54))
+            return true
+        }
+        if (page == 4 && summaryPanelReady && summaryPanel.parent != null) {
+            if (move) summaryPanel.smoothScrollListBy(direction * dp(54))
             return true
         }
         if (!conversation || !scroll.isShown) return false
@@ -1606,6 +1667,7 @@ internal class MuseScreen(
         avatar.refreshTheme()
         toys.setAccent(themeAccent)
         settingsPanel.applyTheme(themeAccentBright)
+        if (summaryPanelReady) summaryPanel.applyTheme(themeAccentBright)
         hideOptions()
         if (caption.visibility == View.VISIBLE) styleLabel(captionTag)
         invalidate()
@@ -1746,6 +1808,7 @@ internal class MuseScreen(
         if (toys.parent != null) toys.measure(exact(w), exact(h))
         if (settingsPanel.parent != null) settingsPanel.measure(exact(w), exact(h))
         if (voiceNotes.parent != null) voiceNotes.measure(exact(w), exact(h))
+        if (summaryPanelReady && summaryPanel.parent != null) summaryPanel.measure(exact(w), exact(h))
         if (tray.parent != null) tray.measure(exact(w), exact((h * .5f).toInt()))
         optionsBox.measure(exact(w), MeasureSpec.makeMeasureSpec((h * .62f).toInt(), MeasureSpec.AT_MOST))
         hint.measure(exact(w - dp(20)), exact(dp(36)))
@@ -1778,6 +1841,7 @@ internal class MuseScreen(
         if (pictureView.parent != null) pictureView.layout(0, 0, width, height)
         if (settingsPanel.parent != null) settingsPanel.layout(0, 0, width, height)
         if (voiceNotes.parent != null) voiceNotes.layout(0, 0, width, height)
+        if (summaryPanelReady && summaryPanel.parent != null) summaryPanel.layout(0, 0, width, height)
         if (tray.parent != null) tray.layout(0, height - (height * .5f).toInt(), width, height)
         optionsBox.layout(0, height - optionsBox.measuredHeight, width, height)
         scroll.layout(0, contentTop, width, height - dp(8))

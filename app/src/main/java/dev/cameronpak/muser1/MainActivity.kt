@@ -353,6 +353,11 @@ class MainActivity : MuseActivity() {
     private var historyLoad: Job? = null
     private val hasConversation get() = history.isNotEmpty()
     private val historyStore get() = (application as MuseApp).displayHistory
+    private val briefingStore by lazy { BriefingStore(applicationContext) }
+    private var latestBriefing: BriefingSnapshot? = null
+    private var briefingRequestActive = false
+    private var briefingCommandReceived = false
+    private val briefingReplyBuffer = StringBuilder()
     private val shake = ShakeDetector()
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
     private val shakeListener = object : SensorEventListener {
@@ -540,6 +545,11 @@ class MainActivity : MuseActivity() {
             screen.onVoiceNote = { wav -> sendVoiceNote(wav) }
             screen.onDiscardQueuedNotes = { discardQueuedNotes() }
             screen.onOpenLink = { url -> openLink(url) }
+            screen.onRefreshBriefing = { requestBriefing() }
+            screen.onAskBriefingItem = { item -> sendTypedMessage(item.prompt(), plainConversation = true) }
+            screen.onUpdateBriefingItem = { item ->
+                sendTypedMessage(BriefingPrompts.askToUpdateItem(latestBriefing, item), plainConversation = true)
+            }
             screen.settingsRows = {
                 val ui = getSharedPreferences("gadget_ui", MODE_PRIVATE)
                 listOf(
@@ -1010,6 +1020,7 @@ class MainActivity : MuseActivity() {
         sendJob?.cancel(); sendJob = null
         finishRecording(false); speech.stop(); turn++; activeTurn = null
         sending = false; transcriptPending = false; turnTimeout?.cancel()
+        endBriefingRequest("Briefing interrupted. Tap refresh to try again.")
         releaseScreenAwake()
         if (pending) { disconnect(); if (reconnect && foreground === this) connect() }
         updateStatus("연속 통역 중지")
@@ -1036,6 +1047,8 @@ class MainActivity : MuseActivity() {
         historyLoad = scope.launch {
             try {
                 history.addAll(historyStore.load())
+                latestBriefing = briefingStore.load()
+                screen.setBriefing(latestBriefing, loading = false)
                 historyLoaded = true
                 sendPendingPhoto()
                 if (hasConversation) { renderConversation(); screen.jumpToLatest() }
@@ -1324,6 +1337,19 @@ class MainActivity : MuseActivity() {
                 .onFailure { link.commandResult(requestId, false, error = "status_unavailable") }
             return
         }
+        if (command == "display.show_briefing") {
+            val parsed = BriefingParser.fromCommandParams(params)
+            if (parsed == null) {
+                link.commandResult(requestId, false, error = "invalid_params: headline or items required")
+                return
+            }
+            latestBriefing = parsed
+            briefingCommandReceived = true
+            scope.launch { runCatching { briefingStore.save(parsed) } }
+            screen.setBriefing(parsed, loading = false, error = null)
+            link.commandResult(requestId, true, org.json.JSONObject().put("saved", true))
+            return
+        }
         if (command.startsWith("display.show_")) {
             val kind = command.removePrefix("display.show_")
             val missing = when (kind) { "weather" -> listOf("condition", "temperature"); "score" -> listOf("away_team", "home_team", "away_score", "home_score"); else -> listOf("title", "body") }
@@ -1518,6 +1544,32 @@ class MainActivity : MuseActivity() {
     }
 
     private fun receiveReply(id: String, text: String, done: Boolean) {
+        if (briefingRequestActive) {
+            if (done && text.isNotEmpty()) { briefingReplyBuffer.clear(); briefingReplyBuffer.append(text) }
+            else briefingReplyBuffer.append(text)
+            if (done) {
+                val reply = briefingReplyBuffer.toString()
+                // Muse often answers in two messages: a holding reply ("give me a second"), then the
+                // real answer. Only text that looks like a briefing ends the wait; anything else
+                // stays pending for the next message, up to the refresh timeout.
+                if (!briefingCommandReceived && !BriefingParser.isBriefingCandidate(reply)) {
+                    briefingReplyBuffer.clear()
+                    return
+                }
+                val fallback = if (!briefingCommandReceived) BriefingParser.fromPlainText(reply) else null
+                if (fallback != null) {
+                    latestBriefing = fallback
+                    scope.launch { runCatching { briefingStore.save(fallback) } }
+                    screen.setBriefing(fallback, loading = false, error = null)
+                } else if (!briefingCommandReceived) {
+                    screen.setBriefing(latestBriefing, loading = false, error = "Muse didn't return a briefing. Tap refresh to try again.")
+                } else {
+                    screen.setBriefing(latestBriefing, loading = false, error = null)
+                }
+                endBriefingRequest()
+            }
+            return
+        }
         wakeScreen()
         stayAwake()
         val current = activeTurn ?: return
@@ -1918,6 +1970,7 @@ class MainActivity : MuseActivity() {
                     stopContinuous(false);finishRecording(false)
                     sending=false;replySpeechStopped=true;speech.stop();sendJob?.cancel();turnTimeout?.cancel();transcriptFetch?.cancel()
                     transcriptPending=false
+                    endBriefingRequest("Connection lost. Tap refresh to try again.")
                     if(hasConversation)renderConversation()
                     if(current.pairingRejected) {
                         screen.showNotice(funText("Muse 인증을 다시 연결해야 합니다.\n빈 배경을 길게 누르고 ‘Muse 다시 페어링’을 선택하세요.\n대화 기록과 음성 설정은 유지됩니다.",
@@ -1999,6 +2052,9 @@ class MainActivity : MuseActivity() {
     private fun startCapture(automatic: Boolean) {
         if(funModes.mode=="practice" && store.elevenLabs()==null){screen.showNotice(funText("음성 회화 연습에는 ElevenLabs 음성 인식 설정이 필요합니다. 키보드로도 연습할 수 있습니다.","音声練習にはElevenLabsの設定が必要です。文字でも練習できます。","Voice practice needs ElevenLabs speech recognition. You can also practice with the keyboard."));return}
         if (!historyLoaded || recording || languageDialog?.isShowing == true || controls?.isShowing == true || clearDialog?.isShowing == true) return
+        // The side button starts a normal turn; abandon any pending briefing request first.
+        if (briefingRequestActive) sendJob?.cancel()
+        endBriefingRequest()
         if (!connected || sending) {
             if (!connected) screen.showNotice(if (store.credentials() == null) "Pair this r1 with Muse on your phone first."
                 else "Not connected.\nHold the empty background to reconnect.")
@@ -2167,7 +2223,60 @@ class MainActivity : MuseActivity() {
         dialog.show()
     }
 
+    /** Ends a pending briefing request and reports why, unless it already finished. */
+    private fun endBriefingRequest(error: String? = null) {
+        if (!briefingRequestActive) return
+        briefingRequestActive = false
+        briefingCommandReceived = false
+        briefingReplyBuffer.clear()
+        sending = false
+        turnTimeout?.cancel()
+        screen.setBriefing(latestBriefing, loading = false, error = error)
+    }
+
+    private fun requestBriefing(
+        prompt: String = BriefingPrompts.refresh(),
+        statusLabel: String = "ASKING MUSE FOR TODAY'S BRIEFING…",
+    ) {
+        if (briefingRequestActive || recording) return
+        if (sending) {
+            screen.setBriefing(latestBriefing, loading = false, error = "Wait for the current reply to finish.")
+            return
+        }
+        val current = connection
+        if (!connected || current == null) {
+            screen.setBriefing(latestBriefing, loading = false, error = "Connect to Muse to generate today's briefing.")
+            return
+        }
+        briefingRequestActive = true
+        briefingCommandReceived = false
+        briefingReplyBuffer.clear()
+        sending = true
+        transcriptPending = false
+        lastOwnSendAt = android.os.SystemClock.elapsedRealtime()
+        screen.setBriefing(latestBriefing, loading = true, error = null, statusLabel = statusLabel)
+        sendJob = scope.launch {
+            try {
+                withContext(Dispatchers.IO) { current.sendText(prompt) }
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (connection === current && briefingRequestActive) endBriefingRequest("Couldn't reach Muse. Tap refresh to try again.")
+            }
+        }
+        turnTimeout?.cancel()
+        turnTimeout = scope.launch {
+            delay(90_000)
+            endBriefingRequest("Briefing timed out. Tap refresh to try again.")
+        }
+    }
+
     private fun sendTypedMessage(message: String, plainConversation: Boolean = false, origin: org.json.JSONObject? = null) {
+        // A tap from the briefing page starts a normal turn; abandon any pending briefing request
+        // and stop its send, so two sendChat streams cannot race over the reply tracker.
+        if (briefingRequestActive) {
+            sendJob?.cancel()
+            endBriefingRequest()
+        }
         if (funModes.mode!="practice" && !plainConversation && handleLocalClock(message, false)) return
         val current = connection ?: return
         activeLanguageMode = if (plainConversation) languageMode.copy(interpreting = false) else languageMode
@@ -2313,6 +2422,7 @@ class MainActivity : MuseActivity() {
         if (recording) finishRecording(false)
         connected = false; sending = false; museBusy = false; replySpeechStopped=true; speech.stop(); turnTimeout?.cancel(); transcriptFetch?.cancel()
         transcriptPending = false
+        endBriefingRequest("Connection lost. Tap refresh to try again.")
         if (hasConversation && !recording) renderConversation()
         releaseScreenAwake();val previous=connection;connection=null;previous?.close()
     }
@@ -2320,6 +2430,7 @@ class MainActivity : MuseActivity() {
     private fun timeoutTurn() {
         if (asleepLink) { sending = false; replySpeechStopped = true; speech.stop(); transcriptPending = false; releaseScreenAwake() }
         else disconnect()
+        endBriefingRequest("Briefing timed out. Tap refresh to try again.")
         updateStatus("REPLY TIMED OUT")
     }
     override fun onPause() {

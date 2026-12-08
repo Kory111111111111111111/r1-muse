@@ -29,6 +29,7 @@ Protocol notes:
 |---|---|
 | `MainActivity.kt` | Owns the connection, a turn's life cycle, speech, settings, sleep and wake, test hooks. Large; also holds the older interface. |
 | `MuseScreen.kt` | The simple-mode screen: avatar, captions, conversation bubbles, cards in the chat, lock, tumble, music pill, overlays. |
+| `SummaryPanel.kt`, `BriefingStore.kt` | The Today's Briefing page (swipe left from the avatar): a headline and items Muse fills through `display.show_briefing`, kept on disk for the next launch. |
 | `AvatarVideo.kt` | Loops the avatar clips. |
 | `ControlTray.kt`, `Panels.kt` | The swipe-up tray, settings pages, voice notes. |
 | `Polish.kt` | Alarm card, theme picker, weather, score and briefing cards. |
