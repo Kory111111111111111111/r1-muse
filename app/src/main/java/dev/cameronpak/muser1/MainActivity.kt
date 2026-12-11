@@ -1,4 +1,4 @@
-package dev.cameronpak.muser1
+﻿package dev.cameronpak.muser1
 
 import android.Manifest
 import android.app.Activity
@@ -130,7 +130,7 @@ class MainActivity : MuseActivity() {
         val summary = ClockHomeStatus.text(this)
         clockStatus.visibility = if (summary.isEmpty()) View.GONE else View.VISIBLE
         if (clockStatus.text.toString() != summary) clockStatus.text = summary
-        clockStatus.contentDescription = summary + UiText.text(this, " · 알람·타이머 열기", " · アラーム・タイマーを開く", " · Open alarms and timers")
+        clockStatus.contentDescription = summary + UiText.text(this, " Â· ì•ŒëžŒÂ·íƒ€ì´ë¨¸ ì—´ê¸°", " Â· ã‚¢ãƒ©ãƒ¼ãƒ ãƒ»ã‚¿ã‚¤ãƒžãƒ¼ã‚’é–‹ã", " Â· Open alarms and timers")
     }
     private var deskClock: DeskClockDialog? = null
     private var charging = false
@@ -194,12 +194,41 @@ class MainActivity : MuseActivity() {
         { text -> android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show() }).also { bluetoothPage = it }
     /** The r1 has no home screen of apps: list what is installed and open one. Hold the side button to come back. */
     private fun openApps() {
+        // Local addition: gadget apps first (the launcher), then Android's own launchable apps.
+        val entries = try {
+            gadgetApps.store.list()
+        } catch (failure: dev.cameronpak.muser1.gadgetapps.GadgetAppStore.StoreException) {
+            screen.flashPill("Gadget app storage is unavailable")
+            return
+        }
+        val gadgetRows = entries.map { entry ->
+            SettingsRow("Gadget apps", entry.title.ifBlank { entry.name },
+                value = { if (gadgetApps.runningId == entry.id && gadgetApps.isRunning) "running" else "" },
+                icon = "apps", kind = RowKind.NAV) {
+                val module = gadgetApps.store.load(entry.id)
+                if (module == null) { screen.flashPill("That app is missing"); screen.refreshSettings(); return@SettingsRow }
+                scope.launch {
+                    val started = withContext(Dispatchers.Default) { gadgetApps.runInstalled(module) }
+                    screen.refreshSettings()
+                    if (started != null) screen.flashPill("${entry.title} running", 2500)
+                    else screen.flashPill("Could not start ${entry.title}")
+                }
+            }
+        }
         val apps = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .filter { it.activityInfo.packageName != packageName }.distinctBy { it.activityInfo.packageName }
             .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }.sortedBy { it.first.lowercase() }
         screen.showOverlay(SettingsPanel(this, MuseTheme.accentBright(this), {
-            if (apps.isEmpty()) listOf(SettingsRow("Apps", "No apps found", kind = RowKind.ACTION) {}) else apps.map { (label, name) -> SettingsRow("Apps", label, kind = RowKind.NAV) {
-                packageManager.getLaunchIntentForPackage(name)?.let { leftForCamera = true; runCatching { startActivity(it) } } } }
+            val rows = mutableListOf<SettingsRow>()
+            rows.addAll(gadgetRows)
+            if (gadgetRows.isEmpty()) rows.add(SettingsRow("Gadget apps", "None installed", kind = RowKind.ACTION) {})
+            else rows.add(SettingsRow("Gadget apps", "Stop the running app", value = { if (gadgetApps.isRunning) "available" else "none running" }, icon = "sliders", kind = RowKind.ACTION) {
+                gadgetApps.stopFromUi(dev.cameronpak.muser1.gadgetapps.Gadget.STOP_USER); screen.refreshSettings()
+            })
+            if (apps.isEmpty()) rows.add(SettingsRow("Android", "No apps found", kind = RowKind.ACTION) {}) else
+                apps.forEach { (label, name) -> rows.add(SettingsRow("Android", label, kind = RowKind.NAV) {
+                    packageManager.getLaunchIntentForPackage(name)?.let { leftForCamera = true; runCatching { startActivity(it) } } }) }
+            rows
         }, { screen.hideOverlay() }, "Apps"))
     }
     private fun openBluetooth() { val page = bluetooth(); screen.showOverlay(page.view); page.start() }
@@ -227,43 +256,43 @@ class MainActivity : MuseActivity() {
     private fun refreshFunStatus() {
         if(!::funStatus.isInitialized)return
         funStatus.visibility=if(funModes.mode.isEmpty())View.GONE else View.VISIBLE
-        funStatus.text=if(funModes.mode=="practice") funText("회화 연습","会話練習","Practice")+" · "+funModes.language.label+" ▾"
-            else funText("보물찾기","宝探し","Treasure hunt")+" · "+huntLabel()+" ▾"
+        funStatus.text=if(funModes.mode=="practice") funText("íšŒí™” ì—°ìŠµ","ä¼šè©±ç·´ç¿’","Practice")+" Â· "+funModes.language.label+" â–¾"
+            else funText("ë³´ë¬¼ì°¾ê¸°","å®æŽ¢ã—","Treasure hunt")+" Â· "+huntLabel()+" â–¾"
     }
     private fun huntLabel()=arrayOf(
-        funText("빨간 물건","赤いもの","Something red"),funText("동그란 물건","丸いもの","Something round"),
-        funText("식물","植物","A plant"),funText("책","本","A book"),funText("줄무늬 물건","しま模様のもの","Something striped"))[funModes.mission]
+        funText("ë¹¨ê°„ ë¬¼ê±´","èµ¤ã„ã‚‚ã®","Something red"),funText("ë™ê·¸ëž€ ë¬¼ê±´","ä¸¸ã„ã‚‚ã®","Something round"),
+        funText("ì‹ë¬¼","æ¤ç‰©","A plant"),funText("ì±…","æœ¬","A book"),funText("ì¤„ë¬´ëŠ¬ ë¬¼ê±´","ã—ã¾æ¨¡æ§˜ã®ã‚‚ã®","Something striped"))[funModes.mission]
     private fun endFunMode(){funModes.mode="";refreshFunStatus();stopReplySpeech()}
     private fun showHunt() {
         stopContinuous(false);speech.stop();funModes.mode="hunt";refreshFunStatus()
-        controls=MuseAlertDialogBuilder(this).setTitle(funText("카메라 보물찾기","カメラ宝探し","Camera treasure hunt"))
-            .setMessage(huntLabel()+"\n\n"+funText("주변의 물건을 찍어 Muse에게 확인받으세요. 사진 전송 전 확인할 수 있습니다.","身近なものを撮ってMuseに確認しましょう。送信前に写真を確認できます。","Photograph a nearby object and ask Muse to check it. Review the photo before sending."))
-            .setPositiveButton(funText("사진 찍기","撮影","Take photo")){_,_->
+        controls=MuseAlertDialogBuilder(this).setTitle(funText("ì¹´ë©”ë¼ ë³´ë¬¼ì°¾ê¸°","ã‚«ãƒ¡ãƒ©å®æŽ¢ã—","Camera treasure hunt"))
+            .setMessage(huntLabel()+"\n\n"+funText("ì£¼ë³€ì˜ ë¬¼ê±´ì„ ì°ì–´ Museì—ê²Œ í™•ì¸ë°›ìœ¼ì„¸ìš”. ì‚¬ì§„ ì „ì†¡ ì „ í™•ì¸í•  ìˆ˜ ìžˆìŠµë‹ˆë‹¤.","èº«è¿‘ãªã‚‚ã®ã‚’æ’®ã£ã¦Museã«ç¢ºèªã—ã¾ã—ã‚‡ã†ã€‚é€ä¿¡å‰ã«å†™çœŸã‚’ç¢ºèªã§ãã¾ã™ã€‚","Photograph a nearby object and ask Muse to check it. Review the photo before sending."))
+            .setPositiveButton(funText("ì‚¬ì§„ ì°ê¸°","æ’®å½±","Take photo")){_,_->
                 val lang=when(UiText.language(this)){DisplayLanguage.KO->InputLanguage.KOREAN;DisplayLanguage.JA->InputLanguage.JAPANESE;DisplayLanguage.EN->InputLanguage.ENGLISH}
                 startActivity(Intent(this,CameraActivity::class.java).putExtra("hunt_prompt",FunPrompts.hunt(huntLabel(),lang)).putExtra("hunt_language",lang.name))
-            }.setNeutralButton(funText("다른 미션","別のミッション","Another target")){_,_->funModes.mission=(funModes.mission+1)%5;showHunt()}
-            .setNegativeButton(funText("종료","終了","End")){_,_->endFunMode()}.show()
+            }.setNeutralButton(funText("ë‹¤ë¥¸ ë¯¸ì…˜","åˆ¥ã®ãƒŸãƒƒã‚·ãƒ§ãƒ³","Another target")){_,_->funModes.mission=(funModes.mission+1)%5;showHunt()}
+            .setNegativeButton(funText("ì¢…ë£Œ","çµ‚äº†","End")){_,_->endFunMode()}.show()
     }
     private fun choosePractice() {
         stopContinuous(false);speech.stop()
-        controls=MuseAlertDialogBuilder(this).setTitle(funText("연습할 언어","練習する言語","Practice language"))
-            .setItems(arrayOf("한국어","日本語","English")){_,which->
+        controls=MuseAlertDialogBuilder(this).setTitle(funText("ì—°ìŠµí•  ì–¸ì–´","ç·´ç¿’ã™ã‚‹è¨€èªž","Practice language"))
+            .setItems(arrayOf("í•œêµ­ì–´","æ—¥æœ¬èªž","English")){_,which->
                 val chosen=arrayOf(InputLanguage.KOREAN,InputLanguage.JAPANESE,InputLanguage.ENGLISH)[which]
-                controls=MuseAlertDialogBuilder(this).setTitle(funText("상황 선택 · 연습 시작","場面を選んで開始","Choose a scenario to start"))
-                    .setItems(arrayOf(funText("카페 주문","カフェで注文","Order at a cafe"),funText("여행·길 묻기","旅行・道を尋ねる","Travel / directions"),funText("일상 대화","日常会話","Everyday chat"))){_,scene->
-                        if(!connected || sending || recording){screen.showNotice(funText("Muse 연결 후 다시 시작해 주세요.","Muse接続後に再開してください。","Connect to Muse before starting."));return@setItems}
+                controls=MuseAlertDialogBuilder(this).setTitle(funText("ìƒí™© ì„ íƒ Â· ì—°ìŠµ ì‹œìž‘","å ´é¢ã‚’é¸ã‚“ã§é–‹å§‹","Choose a scenario to start"))
+                    .setItems(arrayOf(funText("ì¹´íŽ˜ ì£¼ë¬¸","ã‚«ãƒ•ã‚§ã§æ³¨æ–‡","Order at a cafe"),funText("ì—¬í–‰Â·ê¸¸ ë¬»ê¸°","æ—…è¡Œãƒ»é“ã‚’å°‹ã­ã‚‹","Travel / directions"),funText("ì¼ìƒ ëŒ€í™”","æ—¥å¸¸ä¼šè©±","Everyday chat"))){_,scene->
+                        if(!connected || sending || recording){screen.showNotice(funText("Muse ì—°ê²° í›„ ë‹¤ì‹œ ì‹œìž‘í•´ ì£¼ì„¸ìš”.","MuseæŽ¥ç¶šå¾Œã«å†é–‹ã—ã¦ãã ã•ã„ã€‚","Connect to Muse before starting."));return@setItems}
                         funModes.language=chosen;funModes.scene=scene;funModes.mode="practice"
                         languageMode=languageMode.copy(interpreting=false);saveLanguageMode();refreshFunStatus()
-                        sendTypedMessage(funText("역할극을 시작해 줘.","ロールプレイを始めて。","Let's start the role-play."))
-                    }.setNegativeButton(tr("닫기"),null).show()
-            }.setNegativeButton(tr("닫기"),null).show()
+                        sendTypedMessage(funText("ì—­í• ê·¹ì„ ì‹œìž‘í•´ ì¤˜.","ãƒ­ãƒ¼ãƒ«ãƒ—ãƒ¬ã‚¤ã‚’å§‹ã‚ã¦ã€‚","Let's start the role-play."))
+                    }.setNegativeButton(tr("ë‹«ê¸°"),null).show()
+            }.setNegativeButton(tr("ë‹«ê¸°"),null).show()
     }
     private fun showPracticeControls() {
-        controls=MuseAlertDialogBuilder(this).setTitle(funText("회화 파트너","会話パートナー","Conversation partner"))
-            .setMessage(funText("측면 버튼으로 말하거나 키보드로 답하세요. 짧은 답변과 표현 교정을 받습니다. 발음 평가는 하지 않습니다.","サイドボタンで話すか文字で返答。短い応答と表現の訂正を行います。発音採点はしません。","Use the side button or keyboard to reply. Get brief replies and expression corrections, not pronunciation scores."))
-            .setPositiveButton(funText("언어·상황 변경","言語・場面を変更","Change scenario")){_,_->choosePractice()}
-            .setNeutralButton(funText("키보드로 답하기","文字で返答","Type reply")){_,_->showComposer()}
-            .setNegativeButton(funText("연습 종료","練習終了","End practice")){_,_->endFunMode()}.show()
+        controls=MuseAlertDialogBuilder(this).setTitle(funText("íšŒí™” íŒŒíŠ¸ë„ˆ","ä¼šè©±ãƒ‘ãƒ¼ãƒˆãƒŠãƒ¼","Conversation partner"))
+            .setMessage(funText("ì¸¡ë©´ ë²„íŠ¼ìœ¼ë¡œ ë§í•˜ê±°ë‚˜ í‚¤ë³´ë“œë¡œ ë‹µí•˜ì„¸ìš”. ì§§ì€ ë‹µë³€ê³¼ í‘œí˜„ êµì •ì„ ë°›ìŠµë‹ˆë‹¤. ë°œìŒ í‰ê°€ëŠ” í•˜ì§€ ì•ŠìŠµë‹ˆë‹¤.","ã‚µã‚¤ãƒ‰ãƒœã‚¿ãƒ³ã§è©±ã™ã‹æ–‡å­—ã§è¿”ç­”ã€‚çŸ­ã„å¿œç­”ã¨è¡¨ç¾ã®è¨‚æ­£ã‚’è¡Œã„ã¾ã™ã€‚ç™ºéŸ³æŽ¡ç‚¹ã¯ã—ã¾ã›ã‚“ã€‚","Use the side button or keyboard to reply. Get brief replies and expression corrections, not pronunciation scores."))
+            .setPositiveButton(funText("ì–¸ì–´Â·ìƒí™© ë³€ê²½","è¨€èªžãƒ»å ´é¢ã‚’å¤‰æ›´","Change scenario")){_,_->choosePractice()}
+            .setNeutralButton(funText("í‚¤ë³´ë“œë¡œ ë‹µí•˜ê¸°","æ–‡å­—ã§è¿”ç­”","Type reply")){_,_->showComposer()}
+            .setNegativeButton(funText("ì—°ìŠµ ì¢…ë£Œ","ç·´ç¿’çµ‚äº†","End practice")){_,_->endFunMode()}.show()
     }
     private fun practicePayload(text:String)=FunPrompts.practice(funModes.language,funModes.scenarios[funModes.scene],text)
     private var batteryRegistered = false
@@ -272,11 +301,11 @@ class MainActivity : MuseActivity() {
     private fun refreshBatteryStatus() {
         if (!::batteryStatus.isInitialized) return
         val state = if (charging) {
-            if (batteryPercent == 100) UiText.text(this,"충전 완료","充電完了","Fully charged")
-            else UiText.text(this,"충전 중","充電中","Charging")
-        } else UiText.text(this,"배터리","バッテリー","Battery")
-        batteryStatus.text = "$state · ${batteryPercent}%"
-        batteryStatus.contentDescription = UiText.text(this,"배터리","バッテリー","Battery") + " ${batteryPercent}% · $state"
+            if (batteryPercent == 100) UiText.text(this,"ì¶©ì „ ì™„ë£Œ","å……é›»å®Œäº†","Fully charged")
+            else UiText.text(this,"ì¶©ì „ ì¤‘","å……é›»ä¸­","Charging")
+        } else UiText.text(this,"ë°°í„°ë¦¬","ãƒãƒƒãƒ†ãƒªãƒ¼","Battery")
+        batteryStatus.text = "$state Â· ${batteryPercent}%"
+        batteryStatus.contentDescription = UiText.text(this,"ë°°í„°ë¦¬","ãƒãƒƒãƒ†ãƒªãƒ¼","Battery") + " ${batteryPercent}% Â· $state"
         batteryStatus.setTextColor(if (!charging && batteryPercent <= 20) MuseTheme.accentBright(this) else MuseTheme.inkMuted)
     }
     private var lastInteraction = android.os.SystemClock.elapsedRealtime()
@@ -311,13 +340,13 @@ class MainActivity : MuseActivity() {
     }
     private val deskDelayOptions = intArrayOf(10,20,30,60,120,300)
     private val deskDelaySeconds get() = getSharedPreferences("reading", MODE_PRIVATE).getInt("desk_clock_delay_seconds",20).takeIf { it in deskDelayOptions } ?: 20
-    private fun deskDelayLabel(seconds:Int):String = if(seconds<60) funText("${seconds}초","${seconds}秒","${seconds} sec") else funText("${seconds/60}분","${seconds/60}分","${seconds/60} min")
+    private fun deskDelayLabel(seconds:Int):String = if(seconds<60) funText("${seconds}ì´ˆ","${seconds}ç§’","${seconds} sec") else funText("${seconds/60}ë¶„","${seconds/60}åˆ†","${seconds/60} min")
     private fun showDeskDelaySettings() {
-        controls=MuseAlertDialogBuilder(this).setTitle(funText("시계 전환 대기 시간","時計への切替待ち時間","Clock idle delay"))
+        controls=MuseAlertDialogBuilder(this).setTitle(funText("ì‹œê³„ ì „í™˜ ëŒ€ê¸° ì‹œê°„","æ™‚è¨ˆã¸ã®åˆ‡æ›¿å¾…ã¡æ™‚é–“","Clock idle delay"))
             .setSingleChoiceItems(deskDelayOptions.map { deskDelayLabel(it) }.toTypedArray(),deskDelayOptions.indexOf(deskDelaySeconds)){dialog,index->
                 getSharedPreferences("reading",MODE_PRIVATE).edit().putInt("desk_clock_delay_seconds",deskDelayOptions[index]).apply()
                 lastInteraction=android.os.SystemClock.elapsedRealtime();dialog.dismiss();showDeskClockSettings()
-            }.setNegativeButton(tr("닫기"),null).create().also { d->
+            }.setNegativeButton(tr("ë‹«ê¸°"),null).create().also { d->
                 d.setOnDismissListener { lastInteraction=android.os.SystemClock.elapsedRealtime() };d.show()
             }
     }
@@ -329,16 +358,16 @@ class MainActivity : MuseActivity() {
             clearDialog?.isShowing != true && languageDialog?.isShowing != true && displayLanguagePopup?.isShowing != true) openDeskClock()
     }
     private fun showDeskClockSettings() {
-        controls = MuseAlertDialogBuilder(this).setTitle(UiText.text(this,"충전 중 탁상시계","充電中の置き時計","Charging desk clock"))
+        controls = MuseAlertDialogBuilder(this).setTitle(UiText.text(this,"ì¶©ì „ ì¤‘ íƒìƒì‹œê³„","å……é›»ä¸­ã®ç½®ãæ™‚è¨ˆ","Charging desk clock"))
             .setSingleChoiceItems(arrayOf(
-                UiText.text(this,"켜기 · ${deskDelayLabel(deskDelaySeconds)} 후 표시","オン · ${deskDelayLabel(deskDelaySeconds)}後に表示","On · after ${deskDelayLabel(deskDelaySeconds)} idle"),
-                UiText.text(this,"끄기","オフ","Off")), if(deskEnabled)0 else 1) { dialog, index ->
+                UiText.text(this,"ì¼œê¸° Â· ${deskDelayLabel(deskDelaySeconds)} í›„ í‘œì‹œ","ã‚ªãƒ³ Â· ${deskDelayLabel(deskDelaySeconds)}å¾Œã«è¡¨ç¤º","On Â· after ${deskDelayLabel(deskDelaySeconds)} idle"),
+                UiText.text(this,"ë„ê¸°","ã‚ªãƒ•","Off")), if(deskEnabled)0 else 1) { dialog, index ->
                 getSharedPreferences("reading",MODE_PRIVATE).edit().putBoolean("desk_clock",index==0).apply()
                 lastInteraction=android.os.SystemClock.elapsedRealtime();dialog.dismiss()
-            }.setNeutralButton(funText("대기 시간","待ち時間","Idle delay")){_,_->showDeskDelaySettings()}
-            .setPositiveButton(UiText.text(this,"지금 보기","今すぐ表示","Show now")){_,_->
-                if(charging)openDeskClock() else android.widget.Toast.makeText(this,UiText.text(this,"충전기를 연결해 주세요","充電器を接続してください","Connect a charger first"),android.widget.Toast.LENGTH_SHORT).show()
-            }.setNegativeButton(tr("닫기"),null).create().also { d->
+            }.setNeutralButton(funText("ëŒ€ê¸° ì‹œê°„","å¾…ã¡æ™‚é–“","Idle delay")){_,_->showDeskDelaySettings()}
+            .setPositiveButton(UiText.text(this,"ì§€ê¸ˆ ë³´ê¸°","ä»Šã™ãè¡¨ç¤º","Show now")){_,_->
+                if(charging)openDeskClock() else android.widget.Toast.makeText(this,UiText.text(this,"ì¶©ì „ê¸°ë¥¼ ì—°ê²°í•´ ì£¼ì„¸ìš”","å……é›»å™¨ã‚’æŽ¥ç¶šã—ã¦ãã ã•ã„","Connect a charger first"),android.widget.Toast.LENGTH_SHORT).show()
+            }.setNegativeButton(tr("ë‹«ê¸°"),null).create().also { d->
                 d.setOnDismissListener { lastInteraction=android.os.SystemClock.elapsedRealtime() };d.show()
             }
     }
@@ -425,10 +454,10 @@ class MainActivity : MuseActivity() {
             setOnClickListener { if (!recording && !sending && !continuous) { speech.stop(); action() } }
         }
         val modeRow = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER; setPadding(dp(16), 0, dp(16), 0) }
-        conversationButton = button("대화") { languageMode = languageMode.copy(interpreting = false); saveLanguageMode() }
-        modeButton = button("통역") {
+        conversationButton = button("ëŒ€í™”") { languageMode = languageMode.copy(interpreting = false); saveLanguageMode() }
+        modeButton = button("í†µì—­") {
             if(funModes.mode=="practice")endFunMode()
-            if (store.elevenLabs() == null) { screen.showNotice("ElevenLabs 등록 후 사용할 수 있습니다."); return@button }
+            if (store.elevenLabs() == null) { screen.showNotice("ElevenLabs ë“±ë¡ í›„ ì‚¬ìš©í•  ìˆ˜ ìžˆìŠµë‹ˆë‹¤."); return@button }
             languageMode = languageMode.copy(interpreting = true); saveLanguageMode()
         }
         continuousButton = button {}
@@ -442,7 +471,7 @@ class MainActivity : MuseActivity() {
         inputButton = button { chooseLanguage(false) }
         targetButton = button { chooseLanguage(true) }
         swapButton = button {
-            if (languageMode.input == InputLanguage.AUTO) screen.showNotice("방향 교환 전 입력 언어를 선택하세요.")
+            if (languageMode.input == InputLanguage.AUTO) screen.showNotice("ë°©í–¥ êµí™˜ ì „ ìž…ë ¥ ì–¸ì–´ë¥¼ ì„ íƒí•˜ì„¸ìš”.")
             else { languageMode = languageMode.swapped(); saveLanguageMode() }
         }
         languageRow.addView(inputButton, LinearLayout.LayoutParams(0, -1, 1f))
@@ -493,7 +522,7 @@ class MainActivity : MuseActivity() {
         cameraButton = android.widget.ImageButton(this).apply {
             setImageResource(R.drawable.ic_camera)
             scaleType = android.widget.ImageView.ScaleType.CENTER
-            contentDescription = UiText.text(this@MainActivity, "카메라 열기", "カメラを開く", "Open camera")
+            contentDescription = UiText.text(this@MainActivity, "ì¹´ë©”ë¼ ì—´ê¸°", "ã‚«ãƒ¡ãƒ©ã‚’é–‹ã", "Open camera")
             minimumWidth = 0; minimumHeight = 0
             setPadding(0, 0, 0, 0); elevation = 0f; stateListAnimator = null
             setOnClickListener {
@@ -506,7 +535,7 @@ class MainActivity : MuseActivity() {
         paintRoundButton(cameraButton)
         keyboardButton = android.widget.ImageButton(this).apply {
             setImageResource(R.drawable.ic_keyboard)
-            contentDescription = UiText.text(this@MainActivity, "글로 대화", "文字で会話", "Type a message")
+            contentDescription = UiText.text(this@MainActivity, "ê¸€ë¡œ ëŒ€í™”", "æ–‡å­—ã§ä¼šè©±", "Type a message")
             setPadding(0, 0, 0, 0); minimumWidth = 0; minimumHeight = 0
             elevation = 0f; stateListAnimator = null
             setOnClickListener { showComposer() }
@@ -514,7 +543,7 @@ class MainActivity : MuseActivity() {
         cameraBar.addView(keyboardButton, android.widget.FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START).apply { leftMargin = dp(60) })
         paintRoundButton(keyboardButton)
         settingsButton=android.widget.ImageButton(this).apply {
-            setImageResource(R.drawable.ic_settings);contentDescription=funText("설정","設定","Settings")
+            setImageResource(R.drawable.ic_settings);contentDescription=funText("ì„¤ì •","è¨­å®š","Settings")
             minimumWidth=0;minimumHeight=0;setPadding(0,0,0,0);elevation=0f;stateListAnimator=null
             setOnClickListener { showSettingsMenu() }
         }
@@ -532,7 +561,7 @@ class MainActivity : MuseActivity() {
             setPadding(0, 0, 0, 0); minimumWidth = 0; minimumHeight = 0; elevation = 0f; stateListAnimator = null
             setOnClickListener {
                 toggleReplyMute()
-                android.widget.Toast.makeText(this@MainActivity, UiText.text(this@MainActivity, if (quietMode) "조용한 모드 켜짐" else "음성 답변 켜짐", if (quietMode) "サイレントモード ON" else "音声応答 ON", if (quietMode) "Quiet mode on" else "Voice replies on"), android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(this@MainActivity, UiText.text(this@MainActivity, if (quietMode) "ì¡°ìš©í•œ ëª¨ë“œ ì¼œì§" else "ìŒì„± ë‹µë³€ ì¼œì§", if (quietMode) "ã‚µã‚¤ãƒ¬ãƒ³ãƒˆãƒ¢ãƒ¼ãƒ‰ ON" else "éŸ³å£°å¿œç­” ON", if (quietMode) "Quiet mode on" else "Voice replies on"), android.widget.Toast.LENGTH_SHORT).show()
             }
         }
         cameraBar.addView(quietButton, android.widget.FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.END).apply { rightMargin = dp(60) })
@@ -559,6 +588,9 @@ class MainActivity : MuseActivity() {
                     SettingsRow("Device", "Music controls", { if (screen.music.allowed) "On" else "Off" }, icon = "music", kind = RowKind.TOGGLE, checked = { screen.music.allowed }) {
                         // Android only lets an app see what is playing once the owner switches this on.
                         leftForCamera = true; startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")) },
+                    SettingsRow("Device", "Do Not Disturb", icon = "sound", kind = RowKind.NAV) {
+                        openSystemSettings(android.provider.Settings.ACTION_SOUND_SETTINGS)
+                    },
                     SettingsRow("Appearance", "Theme", { if (AvatarSync.chosenColor(this) == null) "Muse's colour" else "Custom" }, icon = "theme", kind = RowKind.NAV, swatch = { MuseTheme.accentBright(this) }) {
                         screen.showOverlay(ThemePicker(this, AvatarSync.ownColor(this), AvatarSync.chosenColor(this)) { picked ->
                             val was = AvatarSync.chosenColor(this)
@@ -569,6 +601,16 @@ class MainActivity : MuseActivity() {
                     SettingsRow("Appearance", "Screen timeout", { screenTimeoutLabel() }, icon = "timeout", kind = RowKind.CHOICE) {
                         val steps = intArrayOf(30, 60, 120, 300, 0); val at = steps.indexOf(ui.getInt("screen_timeout", 120))
                         ui.edit().putInt("screen_timeout", steps[(at + 1).mod(steps.size)]).apply(); stayAwake() },
+                    SettingsRow("Accessibility", "Text size", icon = "sliders", kind = RowKind.NAV) { showReadingSettings() },
+                    SettingsRow("Accessibility", "Color correction", icon = "theme", kind = RowKind.NAV) {
+                        openSystemSettings("android.settings.COLOR_CORRECTION_SETTINGS", android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    },
+                    SettingsRow("Accessibility", "Screen reader", icon = "voice", kind = RowKind.NAV) {
+                        openSystemSettings(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    },
+                    SettingsRow("Accessibility", "Mono audio", icon = "sound", kind = RowKind.NAV) {
+                        openSystemSettings(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    },
                     SettingsRow("Side button", "Accessibility service", icon = "button", kind = RowKind.NAV) { leftForCamera = true; startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     SettingsRow("Side button", "Single tap", { sideTapLabel() }, icon = "tap", kind = RowKind.CHOICE) { cycleSideTap() },
                     SettingsRow("Side button", "Double-tap", { sideDoubleTapLabel() }, icon = "double_tap", kind = RowKind.CHOICE) { cycleSideDoubleTap() },
@@ -579,7 +621,7 @@ class MainActivity : MuseActivity() {
                         val link = connection
                         if (link == null || !connected) { avatarStatus = "Not connected"; screen.refreshSettings(); return@SettingsRow }
                         getSharedPreferences("avatar_sync", MODE_PRIVATE).edit().remove("revision").apply()
-                        avatarStatus = "Checking…"; screen.refreshSettings()
+                        avatarStatus = "Checkingâ€¦"; screen.refreshSettings()
                         scope.launch {
                             withContext(Dispatchers.IO) { AvatarSync.sync(applicationContext, link) { runOnUiThread { screen.refreshAvatar() } } }
                             val clips = AvatarSync.CLIPS.count { AvatarSync.clip(applicationContext, it) != null }
@@ -594,6 +636,7 @@ class MainActivity : MuseActivity() {
                     SettingsRow("System", "Setup check", { doctorSummary() }, icon = "check", kind = RowKind.STATUS) { showSetupDoctor() },
                     SettingsRow("System", "Pair with Muse again", icon = "pair", kind = RowKind.ACTION) { disconnect(); repairPairingRequested = true; startPairing() },
                     SettingsRow("System", "Apps", icon = "apps", kind = RowKind.NAV) { openApps() },
+                    SettingsRow("System", "About", { "v" + BuildConfig.VERSION_NAME }, icon = "check", kind = RowKind.STATUS) { showAbout() },
                     SettingsRow("System", "Show all features", icon = "sliders", kind = RowKind.NAV) { ui.edit().putBoolean("simple", false).apply(); recreate() })
             }
             screen.onToggleSound = { quietButton.performClick() }
@@ -603,7 +646,7 @@ class MainActivity : MuseActivity() {
         refreshLanguageControls()
         enterFullscreen()
         speech = SpeechOutput(this) { state ->
-            if (sending && (state.contains("실패") || state in setOf("AUDIO BUSY", "AUDIO INTERRUPTED", "SPEECH FAILED", "SPEECH UNAVAILABLE"))) {
+            if (sending && (state.contains("ì‹¤íŒ¨") || state in setOf("AUDIO BUSY", "AUDIO INTERRUPTED", "SPEECH FAILED", "SPEECH UNAVAILABLE"))) {
                 replySpeechStopped = true
                 if (continuous) stopContinuous()
             }
@@ -611,7 +654,7 @@ class MainActivity : MuseActivity() {
             updateStatus(state)
             if (continuous) {
                 if (state == "READY") scheduleListening()
-                else if (state.contains("실패") || state == "AUDIO BUSY" || state == "AUDIO INTERRUPTED") stopContinuous()
+                else if (state.contains("ì‹¤íŒ¨") || state == "AUDIO BUSY" || state == "AUDIO INTERRUPTED") stopContinuous()
             }
             if (state != "MUSE IS SPEAKING" && !recording && !sending)
                 releaseScreenAwake()
@@ -682,11 +725,11 @@ class MainActivity : MuseActivity() {
                 setColor(MuseTheme.panel); cornerRadius = 20f; setStroke(1, MuseTheme.panelStroke)
             }
         }
-        content.addView(TextView(this).apply { text = tr("표시 언어"); textSize = 12f; setTextColor(MuseTheme.inkMuted); setPadding(12, 8, 12, 10) })
+        content.addView(TextView(this).apply { text = tr("í‘œì‹œ ì–¸ì–´"); textSize = 12f; setTextColor(MuseTheme.inkMuted); setPadding(12, 8, 12, 10) })
         val selected = UiText.language(this)
         for (language in DisplayLanguage.entries) {
             content.addView(TextView(this).apply {
-                text = "${language.flag}  ${language.label}" + if (selected == language) "  ✓" else ""
+                text = "${language.flag}  ${language.label}" + if (selected == language) "  âœ“" else ""
                 textSize = 16f; gravity = android.view.Gravity.CENTER_VERTICAL
                 setTextColor(if (selected == language) MuseTheme.accentBright(this@MainActivity) else MuseTheme.ink)
                 setPadding(12, 0, 12, 0)
@@ -709,12 +752,12 @@ class MainActivity : MuseActivity() {
     private fun refreshQuickControls() {
         if (!::quietButton.isInitialized) return
         stopControlVisible=::speech.isInitialized && speech.hasPlayback
-        quickButton.text = if(stopControlVisible)UiText.text(this,"■ 음성 정지","■ 音声停止","■ Stop voice")else UiText.text(this, "빠른 기능", "クイック機能", "Quick actions")
+        quickButton.text = if(stopControlVisible)UiText.text(this,"â–  ìŒì„± ì •ì§€","â–  éŸ³å£°åœæ­¢","â–  Stop voice")else UiText.text(this, "ë¹ ë¥¸ ê¸°ëŠ¥", "ã‚¯ã‚¤ãƒƒã‚¯æ©Ÿèƒ½", "Quick actions")
         quickButton.contentDescription=quickButton.text
         paintButton(quickButton,stopControlVisible)
         quietButton.setImageResource(if (quietMode) R.drawable.ic_quiet else R.drawable.ic_speaker)
         quietButton.imageTintList=android.content.res.ColorStateList.valueOf(if(quietMode)MuseTheme.inkMuted else MuseTheme.onAccent(MuseTheme.accentBright(this)))
-        quietButton.contentDescription = UiText.text(this, if (quietMode) "음성 OFF: 눌러서 켜기" else "음성 ON: 눌러서 끄기", if (quietMode) "音声 OFF: タップしてオン" else "音声 ON: タップしてオフ", if (quietMode) "Voice OFF: tap to enable" else "Voice ON: tap to disable")
+        quietButton.contentDescription = UiText.text(this, if (quietMode) "ìŒì„± OFF: ëˆŒëŸ¬ì„œ ì¼œê¸°" else "ìŒì„± ON: ëˆŒëŸ¬ì„œ ë„ê¸°", if (quietMode) "éŸ³å£° OFF: ã‚¿ãƒƒãƒ—ã—ã¦ã‚ªãƒ³" else "éŸ³å£° ON: ã‚¿ãƒƒãƒ—ã—ã¦ã‚ªãƒ•", if (quietMode) "Voice OFF: tap to enable" else "Voice ON: tap to disable")
         val circle = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.OVAL
             setColor(if (!quietMode) MuseTheme.accentBright(this@MainActivity) else MuseTheme.panel)
@@ -739,7 +782,7 @@ class MainActivity : MuseActivity() {
         val enabled = getSharedPreferences("gadget_ui", MODE_PRIVATE).getBoolean("test_hooks", false)
         if (!TestHookGate.allow(BuildConfig.DEBUG, enabled, testHookKey(), next.getStringExtra("r1_hook_key"))) return
         runCatching {
-            when (hook) { "work" -> { screen.setWorking(true); screen.activityNote = next.getStringExtra("text").orEmpty(); screen.postDelayed({ screen.setWorking(false); screen.activityNote = "" }, 9000) }; "lock" -> screen.postDelayed({ toggleRest() }, 1200); "music" -> screen.music.fake("River Flows in You", "Brooklyn Duo", AvatarSync.still(this)?.let { android.graphics.BitmapFactory.decodeFile(it.path) }); "musiccard" -> screen.openMusic(); "bluetooth" -> openBluetooth(); "apps" -> openApps(); "weather" -> showAnswerCard("weather", org.json.JSONObject().put("condition", next.getStringExtra("text") ?: "Cloudy").put("temperature", 42).put("location", "Sample City").put("rain_percent", 2).put("wind", "NW 4 mph").put("night", next.getIntExtra("n", 0) == 1), "t" + System.currentTimeMillis()); "score" -> showAnswerCard("score", org.json.JSONObject().put("league", "NBA").put("status", "Final").put("away_team", "BOS").put("away_score", 105).put("home_team", "CHA").put("home_score", 99), "t" + System.currentTimeMillis()); "briefing" -> showAnswerCard("card", org.json.JSONObject().put("label", "TONIGHT").put("title", "Christmas parade").put("body", "Starts at 7 on Main Street. Roads close from 6. Park at the school lot."), "t" + System.currentTimeMillis()); "timer" -> { android.util.Log.i("MuseR1", "timer test: exact=" + LocalClock.exact(this)); if (LocalClock.exact(this)) { LocalClock.add(this, ClockCommand("timer", seconds = next.getIntExtra("n", 8).toLong(), title = "Test")); watchClock() } }; "alarm" -> screen.showOverlay(AlarmCard(this, { screen.hideOverlay() }, { screen.hideOverlay() }).apply { title = "Alarm 1"; time = "04:47" }); "theme" -> screen.showOverlay(ThemePicker(this, AvatarSync.ownColor(this), AvatarSync.chosenColor(this)) { screen.hideOverlay() }); "tumble" -> screen.tumble(); "celebrate" -> screen.celebrate(); "wake" -> screen.wake(); "tray" -> screen.openTray(); "options" -> screen.showOptions(listOf("Mar 12-16, 4 nights", "Mar 12-17, 5 nights", "Let it lapse")) { index -> android.util.Log.i("MuseR1", "test option picked $index") }; "rest" -> screen.postDelayed({ toggleRest() }, 1500); "pill" -> screen.flashPill("Device hot", 6000); "shape" -> connection?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.debugShape(next.getIntExtra("n", 10)) }.onFailure { android.util.Log.i("MuseR1", "shape failed " + it) } } }; "cards" -> connection?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.replayCards(next.getIntExtra("n", 60)) }.onFailure { android.util.Log.i("MuseR1", "cards failed " + it) } } }; "pics" -> connection?.let { c -> scope.launch { val paths = runCatching { withContext(Dispatchers.IO) { c.recentImagePaths() } }.getOrDefault(emptyList()); android.util.Log.i("MuseR1", "pics: " + paths.size); if (paths.isNotEmpty()) receiveImages("test-" + System.currentTimeMillis(), paths) } }; "outside" -> next.getStringExtra("text")?.let { receiveOutside("test-" + System.currentTimeMillis(), it, "", 0) }; "say" -> next.getStringExtra("text")?.let { sendTypedMessage(it, plainConversation = true) }; "news" -> receiveOutside("test-" + System.currentTimeMillis(), "Flight to Rome just got cheaper. Ready to book?", "", 0) }
+            when (hook) { "work" -> { screen.setWorking(true); screen.activityNote = next.getStringExtra("text").orEmpty(); screen.postDelayed({ screen.setWorking(false); screen.activityNote = "" }, 9000) }; "lock" -> screen.postDelayed({ toggleRest() }, 1200); "music" -> screen.music.fake("River Flows in You", "Brooklyn Duo", AvatarSync.still(this)?.let { android.graphics.BitmapFactory.decodeFile(it.path) }); "musiccard" -> screen.openMusic(); "bluetooth" -> openBluetooth(); "apps" -> openApps(); "weather" -> showAnswerCard("weather", org.json.JSONObject().put("condition", next.getStringExtra("text") ?: "Cloudy").put("temperature", 42).put("location", "Sample City").put("rain_percent", 2).put("wind", "NW 4 mph").put("night", next.getIntExtra("n", 0) == 1), "t" + System.currentTimeMillis()); "score" -> showAnswerCard("score", org.json.JSONObject().put("league", "NBA").put("status", "Final").put("away_team", "BOS").put("away_score", 105).put("home_team", "CHA").put("home_score", 99), "t" + System.currentTimeMillis()); "briefing" -> showAnswerCard("card", org.json.JSONObject().put("label", "TONIGHT").put("title", "Christmas parade").put("body", "Starts at 7 on Main Street. Roads close from 6. Park at the school lot."), "t" + System.currentTimeMillis()); "timer" -> { android.util.Log.i("MuseR1", "timer test: exact=" + LocalClock.exact(this)); if (LocalClock.exact(this)) { LocalClock.add(this, ClockCommand("timer", seconds = next.getIntExtra("n", 8).toLong(), title = "Test")); watchClock() } }; "alarm" -> screen.showOverlay(AlarmCard(this, { screen.hideOverlay() }, { screen.hideOverlay() }).apply { title = "Alarm 1"; time = "04:47" }); "theme" -> screen.showOverlay(ThemePicker(this, AvatarSync.ownColor(this), AvatarSync.chosenColor(this)) { screen.hideOverlay() }); "tumble" -> screen.tumble(); "celebrate" -> screen.celebrate(); "wake" -> screen.wake(); "tray" -> screen.openTray(); "options" -> screen.showOptions(listOf("Mar 12-16, 4 nights", "Mar 12-17, 5 nights", "Let it lapse")) { index -> android.util.Log.i("MuseR1", "test option picked $index") }; "rest" -> screen.postDelayed({ toggleRest() }, 1500); "pill" -> screen.flashPill("Device hot", 6000); "shape" -> connection?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.debugShape(next.getIntExtra("n", 10)) }.onFailure { android.util.Log.i("MuseR1", "shape failed " + it) } } }; "cards" -> connection?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.replayCards(next.getIntExtra("n", 60)) }.onFailure { android.util.Log.i("MuseR1", "cards failed " + it) } } }; "pics" -> connection?.let { c -> scope.launch { val paths = runCatching { withContext(Dispatchers.IO) { c.recentImagePaths() } }.getOrDefault(emptyList()); android.util.Log.i("MuseR1", "pics: " + paths.size); if (paths.isNotEmpty()) receiveImages("test-" + System.currentTimeMillis(), paths) } }; "outside" -> next.getStringExtra("text")?.let { receiveOutside("test-" + System.currentTimeMillis(), it, OutsideRouting.Candidate(deviceOrigin = OutsideRouting.DeviceOrigin.OURS)) }; "say" -> next.getStringExtra("text")?.let { sendTypedMessage(it, plainConversation = true) }; "news" -> receiveOutside("test-" + System.currentTimeMillis(), "Flight to Rome just got cheaper. Ready to book?", OutsideRouting.Candidate(deviceOrigin = OutsideRouting.DeviceOrigin.OURS)) }
         }.onFailure { android.util.Log.w("MuseR1", "test hook ignored: " + it.javaClass.simpleName) }
     }
     internal val replyMuted get() = quietMode
@@ -759,20 +802,20 @@ class MainActivity : MuseActivity() {
         if (recording || sending || quickDialog != null || composer != null) return
         stopContinuous(); speech.stop()
         val labels = arrayOf(
-            UiText.text(this, "사진 속 글자 번역", "写真の文字を翻訳", "Translate photo text"),
-            UiText.text(this, "사진으로 물어보기", "写真で質問", "Ask about a photo"),
-            UiText.text(this, "대화 요약", "会話を要約", "Summarize conversation"),
-            UiText.text(this, "쉽게 설명해 줘", "わかりやすく説明", "Explain simply"),
-            UiText.text(this, "즐겨찾기", "お気に入り", "Favorites"),
-            UiText.text(this, "대화 검색", "会話検索", "Search conversations"),
-            UiText.text(this, "음성 메모", "音声メモ", "Voice memos"),
-            UiText.text(this, "이전 사진에 이어 질문", "前の写真に続けて質問", "Follow up on photo"),
-            UiText.text(this, "글자 크기·음성 속도", "文字サイズ・音声速度", "Text size & voice speed"),
-            UiText.text(this,"알람·타이머","アラーム・タイマー","Alarms & timers"),
-            UiText.text(this,"화면 자동 꺼짐","画面の自動消灯","Screen timeout"),
-            UiText.text(this,"일정·약속 리마인더","予定リマインダー","Appointment reminders"),
-            UiText.text(this,"충전 중 탁상시계","充電中の置き時計","Charging desk clock"),
-            funText("반응하는 아바타","アバターの動き","Reactive avatar"),funText("카메라 보물찾기","カメラ宝探し","Camera treasure hunt"),funText("한·일·영 회화 파트너","韓・日・英 会話パートナー","Conversation partner"))
+            UiText.text(this, "ì‚¬ì§„ ì† ê¸€ìž ë²ˆì—­", "å†™çœŸã®æ–‡å­—ã‚’ç¿»è¨³", "Translate photo text"),
+            UiText.text(this, "ì‚¬ì§„ìœ¼ë¡œ ë¬¼ì–´ë³´ê¸°", "å†™çœŸã§è³ªå•", "Ask about a photo"),
+            UiText.text(this, "ëŒ€í™” ìš”ì•½", "ä¼šè©±ã‚’è¦ç´„", "Summarize conversation"),
+            UiText.text(this, "ì‰½ê²Œ ì„¤ëª…í•´ ì¤˜", "ã‚ã‹ã‚Šã‚„ã™ãèª¬æ˜Ž", "Explain simply"),
+            UiText.text(this, "ì¦ê²¨ì°¾ê¸°", "ãŠæ°—ã«å…¥ã‚Š", "Favorites"),
+            UiText.text(this, "ëŒ€í™” ê²€ìƒ‰", "ä¼šè©±æ¤œç´¢", "Search conversations"),
+            UiText.text(this, "ìŒì„± ë©”ëª¨", "éŸ³å£°ãƒ¡ãƒ¢", "Voice memos"),
+            UiText.text(this, "ì´ì „ ì‚¬ì§„ì— ì´ì–´ ì§ˆë¬¸", "å‰ã®å†™çœŸã«ç¶šã‘ã¦è³ªå•", "Follow up on photo"),
+            UiText.text(this, "ê¸€ìž í¬ê¸°Â·ìŒì„± ì†ë„", "æ–‡å­—ã‚µã‚¤ã‚ºãƒ»éŸ³å£°é€Ÿåº¦", "Text size & voice speed"),
+            UiText.text(this,"ì•ŒëžŒÂ·íƒ€ì´ë¨¸","ã‚¢ãƒ©ãƒ¼ãƒ ãƒ»ã‚¿ã‚¤ãƒžãƒ¼","Alarms & timers"),
+            UiText.text(this,"í™”ë©´ ìžë™ êº¼ì§","ç”»é¢ã®è‡ªå‹•æ¶ˆç¯","Screen timeout"),
+            UiText.text(this,"ì¼ì •Â·ì•½ì† ë¦¬ë§ˆì¸ë”","äºˆå®šãƒªãƒžã‚¤ãƒ³ãƒ€ãƒ¼","Appointment reminders"),
+            UiText.text(this,"ì¶©ì „ ì¤‘ íƒìƒì‹œê³„","å……é›»ä¸­ã®ç½®ãæ™‚è¨ˆ","Charging desk clock"),
+            funText("ë°˜ì‘í•˜ëŠ” ì•„ë°”íƒ€","ã‚¢ãƒã‚¿ãƒ¼ã®å‹•ã","Reactive avatar"),funText("ì¹´ë©”ë¼ ë³´ë¬¼ì°¾ê¸°","ã‚«ãƒ¡ãƒ©å®æŽ¢ã—","Camera treasure hunt"),funText("í•œÂ·ì¼Â·ì˜ íšŒí™” íŒŒíŠ¸ë„ˆ","éŸ“ãƒ»æ—¥ãƒ»è‹± ä¼šè©±ãƒ‘ãƒ¼ãƒˆãƒŠãƒ¼","Conversation partner"))
         // Display order is separate from action IDs so reordered rows retain their behavior.
         val actionOrder = listOf(
             9, 11, 6,       // Daily tools: alarms, reminders, voice memos.
@@ -781,15 +824,15 @@ class MainActivity : MuseActivity() {
             15, 14          // Practice and play. Preferences live in Settings.
         )
         val orderedLabels = actionOrder.map { labels[it] }.toTypedArray()
-        quickDialog = MuseAlertDialogBuilder(this).setTitle(UiText.text(this, "빠른 기능", "クイック機能", "Quick actions"))
+        quickDialog = MuseAlertDialogBuilder(this).setTitle(UiText.text(this, "ë¹ ë¥¸ ê¸°ëŠ¥", "ã‚¯ã‚¤ãƒƒã‚¯æ©Ÿèƒ½", "Quick actions"))
             .setItems(orderedLabels) { _, position ->
                 val which = actionOrder[position]
                 when (which) {
                     7 -> {
                         val photo = PhotoQuestion.last
-                        if (photo == null) screen.showNotice(UiText.text(this, "먼저 사진을 찍어 Muse에 보내 주세요. 앱이 종료되면 사진은 기억하지 않습니다.", "先に写真をMuseに送ってください。アプリ終了後は写真を保持しません。", "Send a photo first. Photos are not retained after the app process ends."))
-                        else controls = MuseAlertDialogBuilder(this).setTitle(UiText.text(this, "이전 사진", "前の写真", "Previous photo"))
-                            .setItems(arrayOf(UiText.text(this, "같은 사진으로 질문", "同じ写真で質問", "Ask with same photo"), UiText.text(this, "사진 기억 지우기", "写真を忘れる", "Forget photo"))) { _, choice ->
+                        if (photo == null) screen.showNotice(UiText.text(this, "ë¨¼ì € ì‚¬ì§„ì„ ì°ì–´ Museì— ë³´ë‚´ ì£¼ì„¸ìš”. ì•±ì´ ì¢…ë£Œë˜ë©´ ì‚¬ì§„ì€ ê¸°ì–µí•˜ì§€ ì•ŠìŠµë‹ˆë‹¤.", "å…ˆã«å†™çœŸã‚’Museã«é€ã£ã¦ãã ã•ã„ã€‚ã‚¢ãƒ—ãƒªçµ‚äº†å¾Œã¯å†™çœŸã‚’ä¿æŒã—ã¾ã›ã‚“ã€‚", "Send a photo first. Photos are not retained after the app process ends."))
+                        else controls = MuseAlertDialogBuilder(this).setTitle(UiText.text(this, "ì´ì „ ì‚¬ì§„", "å‰ã®å†™çœŸ", "Previous photo"))
+                            .setItems(arrayOf(UiText.text(this, "ê°™ì€ ì‚¬ì§„ìœ¼ë¡œ ì§ˆë¬¸", "åŒã˜å†™çœŸã§è³ªå•", "Ask with same photo"), UiText.text(this, "ì‚¬ì§„ ê¸°ì–µ ì§€ìš°ê¸°", "å†™çœŸã‚’å¿˜ã‚Œã‚‹", "Forget photo"))) { _, choice ->
                                 if (choice == 0) showComposer("", true, photo) else PhotoQuestion.last = null
                             }.show()
                     }
@@ -798,16 +841,16 @@ class MainActivity : MuseActivity() {
                     10 -> showScreenTimeoutSettings()
                     11 -> showClockPanel(ClockCommand("reminder"))
                     12 -> showDeskClockSettings()
-                    13 -> controls=MuseAlertDialogBuilder(this).setTitle(funText("반응하는 아바타","アバターの動き","Reactive avatar"))
-                        .setSingleChoiceItems(arrayOf(funText("켜기","オン","On"),funText("끄기","オフ","Off")),if(getSharedPreferences("gadget_ui",MODE_PRIVATE).getBoolean("reactive_avatar",true))0 else 1){d,index->getSharedPreferences("gadget_ui",MODE_PRIVATE).edit().putBoolean("reactive_avatar",index==0).apply();screen.invalidateAvatar();d.dismiss()}.show()
+                    13 -> controls=MuseAlertDialogBuilder(this).setTitle(funText("ë°˜ì‘í•˜ëŠ” ì•„ë°”íƒ€","ã‚¢ãƒã‚¿ãƒ¼ã®å‹•ã","Reactive avatar"))
+                        .setSingleChoiceItems(arrayOf(funText("ì¼œê¸°","ã‚ªãƒ³","On"),funText("ë„ê¸°","ã‚ªãƒ•","Off")),if(getSharedPreferences("gadget_ui",MODE_PRIVATE).getBoolean("reactive_avatar",true))0 else 1){d,index->getSharedPreferences("gadget_ui",MODE_PRIVATE).edit().putBoolean("reactive_avatar",index==0).apply();screen.invalidateAvatar();d.dismiss()}.show()
                     14 -> showHunt()
                     15 -> choosePractice()
                     4, 5, 6 -> startActivity(Intent(this, LibraryActivity::class.java).putExtra("mode", when(which) { 4 -> 1; 6 -> 2; else -> 0 }))
                     0, 1 -> startActivity(Intent(this, CameraActivity::class.java).putExtra("translate_photo", which == 0))
-                    2 -> showComposer(UiText.text(this, "지금까지 대화의 핵심을 한국어로 짧게 요약해 줘.", "これまでの会話の要点を日本語で短くまとめて。", "Briefly summarize the key points of our conversation in English."), true)
-                    3 -> showComposer(UiText.text(this, "방금 답변을 쉬운 말과 예시로 한국어로 설명해 줘.", "直前の回答をやさしい日本語と例で説明して。", "Explain your last answer in simple English with an example."), true)
+                    2 -> showComposer(UiText.text(this, "ì§€ê¸ˆê¹Œì§€ ëŒ€í™”ì˜ í•µì‹¬ì„ í•œêµ­ì–´ë¡œ ì§§ê²Œ ìš”ì•½í•´ ì¤˜.", "ã“ã‚Œã¾ã§ã®ä¼šè©±ã®è¦ç‚¹ã‚’æ—¥æœ¬èªžã§çŸ­ãã¾ã¨ã‚ã¦ã€‚", "Briefly summarize the key points of our conversation in English."), true)
+                    3 -> showComposer(UiText.text(this, "ë°©ê¸ˆ ë‹µë³€ì„ ì‰¬ìš´ ë§ê³¼ ì˜ˆì‹œë¡œ í•œêµ­ì–´ë¡œ ì„¤ëª…í•´ ì¤˜.", "ç›´å‰ã®å›žç­”ã‚’ã‚„ã•ã—ã„æ—¥æœ¬èªžã¨ä¾‹ã§èª¬æ˜Žã—ã¦ã€‚", "Explain your last answer in simple English with an example."), true)
                 }
-            }.setNegativeButton(tr("닫기"), null).create().also { dialog ->
+            }.setNegativeButton(tr("ë‹«ê¸°"), null).create().also { dialog ->
                 dialog.setOnDismissListener { quickDialog = null }; dialog.show()
             }
     }
@@ -821,40 +864,40 @@ class MainActivity : MuseActivity() {
 
     @Suppress("DEPRECATION")
     private fun wifiSettingsSummary():String {
-        if(BuildConfig.DEMO)return "Offline demo · Sample Wi-Fi"
+        if(BuildConfig.DEMO)return "Offline demo Â· Sample Wi-Fi"
         val wifi=getSystemService(android.net.wifi.WifiManager::class.java)
-        if(!wifi.isWifiEnabled)return funText("꺼짐 · 눌러 연결","オフ · タップして接続","Off · Tap to connect")
+        if(!wifi.isWifiEnabled)return funText("êº¼ì§ Â· ëˆŒëŸ¬ ì—°ê²°","ã‚ªãƒ• Â· ã‚¿ãƒƒãƒ—ã—ã¦æŽ¥ç¶š","Off Â· Tap to connect")
         val cm=getSystemService(android.net.ConnectivityManager::class.java)
         val caps=cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) }
             .firstOrNull { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) && it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) }
         return when {
-            caps==null->funText("연결되지 않음 · 네트워크 선택","未接続 · ネットワークを選択","Not connected · Choose a network")
-            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)->funText("연결됨 · 인터넷 사용 가능","接続済み · インターネット利用可","Connected · Internet available")
-            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)->funText("Wi-Fi 연결됨 · 로그인 필요","Wi-Fi接続済み · ログインが必要","Wi-Fi connected · Sign-in needed")
-            else->funText("Wi-Fi 연결됨 · 인터넷 미확인","Wi-Fi接続済み · インターネット未確認","Wi-Fi connected · Internet unconfirmed")
+            caps==null->funText("ì—°ê²°ë˜ì§€ ì•ŠìŒ Â· ë„¤íŠ¸ì›Œí¬ ì„ íƒ","æœªæŽ¥ç¶š Â· ãƒãƒƒãƒˆãƒ¯ãƒ¼ã‚¯ã‚’é¸æŠž","Not connected Â· Choose a network")
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)->funText("ì—°ê²°ë¨ Â· ì¸í„°ë„· ì‚¬ìš© ê°€ëŠ¥","æŽ¥ç¶šæ¸ˆã¿ Â· ã‚¤ãƒ³ã‚¿ãƒ¼ãƒãƒƒãƒˆåˆ©ç”¨å¯","Connected Â· Internet available")
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)->funText("Wi-Fi ì—°ê²°ë¨ Â· ë¡œê·¸ì¸ í•„ìš”","Wi-FiæŽ¥ç¶šæ¸ˆã¿ Â· ãƒ­ã‚°ã‚¤ãƒ³ãŒå¿…è¦","Wi-Fi connected Â· Sign-in needed")
+            else->funText("Wi-Fi ì—°ê²°ë¨ Â· ì¸í„°ë„· ë¯¸í™•ì¸","Wi-FiæŽ¥ç¶šæ¸ˆã¿ Â· ã‚¤ãƒ³ã‚¿ãƒ¼ãƒãƒƒãƒˆæœªç¢ºèª","Wi-Fi connected Â· Internet unconfirmed")
         }
     }
     private fun showSettingsMenu() {
         if(recording || sending || composer!=null || settingsDialog?.isShowing==true)return
         stopContinuous(false);speech.stop();closeDeskClock()
-        val connection=funText("연결","接続","Connection")
-        val appearance=funText("화면·소리","画面・サウンド","Display & sound")
+        val connection=funText("ì—°ê²°","æŽ¥ç¶š","Connection")
+        val appearance=funText("í™”ë©´Â·ì†Œë¦¬","ç”»é¢ãƒ»ã‚µã‚¦ãƒ³ãƒ‰","Display & sound")
         fun entry(id:String,title:String,subtitle:String,section:String=appearance,action:()->Unit)=MuseSettingsDialog.Entry(id,title,subtitle,section,action)
         val entries=listOf(
             entry("wifi","Wi-Fi","",connection){openWifiPanel()},
-            entry("reading",funText("글자 크기·음성 속도","文字サイズ・音声速度","Text size & voice speed"),funText("편하게 읽고 듣기","読みやすさ・聞きやすさ","Reading and speech preferences")){showReadingSettings()},
-            entry("waiting_voice",funText("대기 음성","待機音声","Waiting voice"),funText("응답을 기다릴 때 짧게 안내","応答を待つ間に短くご案内","Short cue while waiting")){showWaitingVoiceSettings()},
-            entry("volume",funText("음량","音量","Volume"),funText("음성 답변·배경음 크기","音声応答・BGMの音量","Voice and music volume")){showVolumeSettings()},
-            entry("brightness",funText("화면 밝기","画面の明るさ","Screen brightness"),funText("시스템 또는 20–100% 선택","システムまたは20–100%","System or 20–100%")){showBrightnessSettings()},
-            entry("screen",funText("화면 자동 꺼짐","画面の自動消灯","Screen timeout"),funText("Muse 화면 계속 켜기 선택","Muse画面の常時点灯","Choose whether Muse stays awake")){showScreenTimeoutSettings()},
-            entry("clock",funText("충전 중 탁상시계","充電中の置き時計","Charging desk clock"),funText("시계 표시·전환 대기 시간","時計表示・切替待ち時間","Clock display and idle delay")){showDeskClockSettings()},
-            entry("avatar",funText("반응하는 아바타","アバターの動き","Reactive avatar"),funText("대화 중 아바타 움직임","会話中のアバターの動き","Avatar animation during conversation")){showAvatarSettings()},
-            entry("language",funText("표시 언어","表示言語","Display language"),"한국어 · 日本語 · English"){showSettingsLanguage()},
-            entry("power",funText("전원 끄기","電源を切る","Power off"),funText("Android 전원 메뉴 열기","Androidの電源メニューを開く","Open Android's power menu"),funText("기기","端末","Device")){requestPowerMenu()}
+            entry("reading",funText("ê¸€ìž í¬ê¸°Â·ìŒì„± ì†ë„","æ–‡å­—ã‚µã‚¤ã‚ºãƒ»éŸ³å£°é€Ÿåº¦","Text size & voice speed"),funText("íŽ¸í•˜ê²Œ ì½ê³  ë“£ê¸°","èª­ã¿ã‚„ã™ã•ãƒ»èžãã‚„ã™ã•","Reading and speech preferences")){showReadingSettings()},
+            entry("waiting_voice",funText("ëŒ€ê¸° ìŒì„±","å¾…æ©ŸéŸ³å£°","Waiting voice"),funText("ì‘ë‹µì„ ê¸°ë‹¤ë¦´ ë•Œ ì§§ê²Œ ì•ˆë‚´","å¿œç­”ã‚’å¾…ã¤é–“ã«çŸ­ãã”æ¡ˆå†…","Short cue while waiting")){showWaitingVoiceSettings()},
+            entry("volume",funText("ìŒëŸ‰","éŸ³é‡","Volume"),funText("ìŒì„± ë‹µë³€Â·ë°°ê²½ìŒ í¬ê¸°","éŸ³å£°å¿œç­”ãƒ»BGMã®éŸ³é‡","Voice and music volume")){showVolumeSettings()},
+            entry("brightness",funText("í™”ë©´ ë°ê¸°","ç”»é¢ã®æ˜Žã‚‹ã•","Screen brightness"),funText("ì‹œìŠ¤í…œ ë˜ëŠ” 20â€“100% ì„ íƒ","ã‚·ã‚¹ãƒ†ãƒ ã¾ãŸã¯20â€“100%","System or 20â€“100%")){showBrightnessSettings()},
+            entry("screen",funText("í™”ë©´ ìžë™ êº¼ì§","ç”»é¢ã®è‡ªå‹•æ¶ˆç¯","Screen timeout"),funText("Muse í™”ë©´ ê³„ì† ì¼œê¸° ì„ íƒ","Museç”»é¢ã®å¸¸æ™‚ç‚¹ç¯","Choose whether Muse stays awake")){showScreenTimeoutSettings()},
+            entry("clock",funText("ì¶©ì „ ì¤‘ íƒìƒì‹œê³„","å……é›»ä¸­ã®ç½®ãæ™‚è¨ˆ","Charging desk clock"),funText("ì‹œê³„ í‘œì‹œÂ·ì „í™˜ ëŒ€ê¸° ì‹œê°„","æ™‚è¨ˆè¡¨ç¤ºãƒ»åˆ‡æ›¿å¾…ã¡æ™‚é–“","Clock display and idle delay")){showDeskClockSettings()},
+            entry("avatar",funText("ë°˜ì‘í•˜ëŠ” ì•„ë°”íƒ€","ã‚¢ãƒã‚¿ãƒ¼ã®å‹•ã","Reactive avatar"),funText("ëŒ€í™” ì¤‘ ì•„ë°”íƒ€ ì›€ì§ìž„","ä¼šè©±ä¸­ã®ã‚¢ãƒã‚¿ãƒ¼ã®å‹•ã","Avatar animation during conversation")){showAvatarSettings()},
+            entry("language",funText("í‘œì‹œ ì–¸ì–´","è¡¨ç¤ºè¨€èªž","Display language"),"í•œêµ­ì–´ Â· æ—¥æœ¬èªž Â· English"){showSettingsLanguage()},
+            entry("power",funText("ì „ì› ë„ê¸°","é›»æºã‚’åˆ‡ã‚‹","Power off"),funText("Android ì „ì› ë©”ë‰´ ì—´ê¸°","Androidã®é›»æºãƒ¡ãƒ‹ãƒ¥ãƒ¼ã‚’é–‹ã","Open Android's power menu"),funText("ê¸°ê¸°","ç«¯æœ«","Device")){requestPowerMenu()}
         )
         settingsDialog=MuseSettingsDialog(this,entries,::wifiSettingsSummary){
-            if(connected)funText("Muse 연결됨 · 사이드 버튼·시스템","Muse接続済み · ボタン・システム","Muse connected · Buttons and system")
-            else funText("Muse 연결 안 됨 · 페어링·사이드 버튼","Muse未接続 · ペアリング・ボタン","Muse offline · Pairing and side button")
+            if(connected)funText("Muse ì—°ê²°ë¨ Â· ì‚¬ì´ë“œ ë²„íŠ¼Â·ì‹œìŠ¤í…œ","MuseæŽ¥ç¶šæ¸ˆã¿ Â· ãƒœã‚¿ãƒ³ãƒ»ã‚·ã‚¹ãƒ†ãƒ ","Muse connected Â· Buttons and system")
+            else funText("Muse ì—°ê²° ì•ˆ ë¨ Â· íŽ˜ì–´ë§Â·ì‚¬ì´ë“œ ë²„íŠ¼","MuseæœªæŽ¥ç¶š Â· ãƒšã‚¢ãƒªãƒ³ã‚°ãƒ»ãƒœã‚¿ãƒ³","Muse offline Â· Pairing and side button")
         }.also { d-> d.setOnDismissListener{settingsDialog=null;lastInteraction=android.os.SystemClock.elapsedRealtime()};d.show() }
     }
     private fun requestPowerMenu(confirmed: Boolean = false) {
@@ -863,27 +906,27 @@ class MainActivity : MuseActivity() {
         when (PowerMenuRequest.decide(recording, sending, service != null, confirmed)) {
             PowerMenuRequest.Action.IGNORE -> Unit
             PowerMenuRequest.Action.SERVICE_REQUIRED -> notice(funText(
-                "옆 버튼 제어를 켜야 사용할 수 있어요", "サイドボタン操作を有効にしてください", "Enable Side button controls to use this"))
+                "ì˜† ë²„íŠ¼ ì œì–´ë¥¼ ì¼œì•¼ ì‚¬ìš©í•  ìˆ˜ ìžˆì–´ìš”", "ã‚µã‚¤ãƒ‰ãƒœã‚¿ãƒ³æ“ä½œã‚’æœ‰åŠ¹ã«ã—ã¦ãã ã•ã„", "Enable Side button controls to use this"))
             PowerMenuRequest.Action.CONFIRM -> {
                 if (controls?.isShowing == true) return
                 controls = MuseAlertDialogBuilder(this)
-                    .setTitle(funText("전원 메뉴를 열까요?", "電源メニューを開きますか？", "Open the power menu?"))
-                    .setMessage(funText("시스템 메뉴에서 전원 끄기를 선택하세요.", "システムメニューで「電源を切る」を選んでください。", "Choose Power off in the system menu."))
+                    .setTitle(funText("ì „ì› ë©”ë‰´ë¥¼ ì—´ê¹Œìš”?", "é›»æºãƒ¡ãƒ‹ãƒ¥ãƒ¼ã‚’é–‹ãã¾ã™ã‹ï¼Ÿ", "Open the power menu?"))
+                    .setMessage(funText("ì‹œìŠ¤í…œ ë©”ë‰´ì—ì„œ ì „ì› ë„ê¸°ë¥¼ ì„ íƒí•˜ì„¸ìš”.", "ã‚·ã‚¹ãƒ†ãƒ ãƒ¡ãƒ‹ãƒ¥ãƒ¼ã§ã€Œé›»æºã‚’åˆ‡ã‚‹ã€ã‚’é¸ã‚“ã§ãã ã•ã„ã€‚", "Choose Power off in the system menu."))
                     .setNegativeButton(tr("Cancel"), null)
-                    .setPositiveButton(funText("열기", "開く", "Open")) { _, _ -> requestPowerMenu(confirmed = true) }
+                    .setPositiveButton(funText("ì—´ê¸°", "é–‹ã", "Open")) { _, _ -> requestPowerMenu(confirmed = true) }
                     .show()
             }
             PowerMenuRequest.Action.OPEN_POWER_MENU -> if (service?.openPowerMenu() != true) notice(funText(
-                "전원 메뉴를 열지 못했어요. 다시 시도해 주세요.", "電源メニューを開けませんでした。もう一度お試しください。", "Couldn't open the power menu. Try again."))
+                "ì „ì› ë©”ë‰´ë¥¼ ì—´ì§€ ëª»í–ˆì–´ìš”. ë‹¤ì‹œ ì‹œë„í•´ ì£¼ì„¸ìš”.", "é›»æºãƒ¡ãƒ‹ãƒ¥ãƒ¼ã‚’é–‹ã‘ã¾ã›ã‚“ã§ã—ãŸã€‚ã‚‚ã†ä¸€åº¦ãŠè©¦ã—ãã ã•ã„ã€‚", "Couldn't open the power menu. Try again."))
         }
     }
     private fun showWaitingVoiceSettings() {
-        controls = MuseAlertDialogBuilder(this).setTitle(funText("대기 음성", "待機音声", "Waiting voice"))
-            .setSingleChoiceItems(arrayOf(funText("켜기", "オン", "On"), funText("끄기", "オフ", "Off")), if (waitingVoiceEnabled) 0 else 1) { dialog, index ->
+        controls = MuseAlertDialogBuilder(this).setTitle(funText("ëŒ€ê¸° ìŒì„±", "å¾…æ©ŸéŸ³å£°", "Waiting voice"))
+            .setSingleChoiceItems(arrayOf(funText("ì¼œê¸°", "ã‚ªãƒ³", "On"), funText("ë„ê¸°", "ã‚ªãƒ•", "Off")), if (waitingVoiceEnabled) 0 else 1) { dialog, index ->
                 getSharedPreferences("reply_options", MODE_PRIVATE).edit().putBoolean("waiting_voice", index == 0).apply()
                 if (index != 0) speech.cancelWarmup()
                 dialog.dismiss()
-            }.setNegativeButton(tr("닫기"), null).show()
+            }.setNegativeButton(tr("ë‹«ê¸°"), null).show()
     }
 
     private fun openWifiPanel() {
@@ -893,24 +936,24 @@ class MainActivity : MuseActivity() {
         try { startActivity(Intent(Settings.Panel.ACTION_WIFI)) }
         catch(_:android.content.ActivityNotFoundException) {
             try { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
-            catch(_:android.content.ActivityNotFoundException) { returnToSettings=false;android.widget.Toast.makeText(this,funText("Wi-Fi 설정을 열 수 없습니다","Wi-Fi設定を開けません","Wi-Fi settings unavailable"),android.widget.Toast.LENGTH_SHORT).show() }
+            catch(_:android.content.ActivityNotFoundException) { returnToSettings=false;android.widget.Toast.makeText(this,funText("Wi-Fi ì„¤ì •ì„ ì—´ ìˆ˜ ì—†ìŠµë‹ˆë‹¤","Wi-Fiè¨­å®šã‚’é–‹ã‘ã¾ã›ã‚“","Wi-Fi settings unavailable"),android.widget.Toast.LENGTH_SHORT).show() }
         }
     }
     private fun showAvatarSettings() {
-        controls=MuseAlertDialogBuilder(this).setTitle(funText("반응하는 아바타","アバターの動き","Reactive avatar"))
-            .setSingleChoiceItems(arrayOf(funText("켜기","オン","On"),funText("끄기","オフ","Off")),if(getSharedPreferences("gadget_ui",MODE_PRIVATE).getBoolean("reactive_avatar",true))0 else 1){d,index->
+        controls=MuseAlertDialogBuilder(this).setTitle(funText("ë°˜ì‘í•˜ëŠ” ì•„ë°”íƒ€","ã‚¢ãƒã‚¿ãƒ¼ã®å‹•ã","Reactive avatar"))
+            .setSingleChoiceItems(arrayOf(funText("ì¼œê¸°","ã‚ªãƒ³","On"),funText("ë„ê¸°","ã‚ªãƒ•","Off")),if(getSharedPreferences("gadget_ui",MODE_PRIVATE).getBoolean("reactive_avatar",true))0 else 1){d,index->
                 getSharedPreferences("gadget_ui",MODE_PRIVATE).edit().putBoolean("reactive_avatar",index==0).apply();screen.invalidateAvatar();d.dismiss()
-            }.setNegativeButton(tr("닫기"),null).show()
+            }.setNegativeButton(tr("ë‹«ê¸°"),null).show()
     }
     private fun showBrightnessSettings() {
         controls=BrightnessDialog(this).also {it.show()}
     }
     private fun showSettingsLanguage() {
-        controls=MuseAlertDialogBuilder(this).setTitle(funText("표시 언어","表示言語","Display language"))
+        controls=MuseAlertDialogBuilder(this).setTitle(funText("í‘œì‹œ ì–¸ì–´","è¡¨ç¤ºè¨€èªž","Display language"))
             .setSingleChoiceItems(DisplayLanguage.entries.map{"${it.flag} ${it.label}"}.toTypedArray(),UiText.language(this).ordinal){d,index->
                 UiText.set(this,DisplayLanguage.entries[index]);refreshLanguageControls();screen.refreshDisplayLanguage();if(hasConversation)renderConversation()
                 d.dismiss();settingsDialog?.dismiss();showSettingsMenu()
-            }.setNegativeButton(tr("닫기"),null).show()
+            }.setNegativeButton(tr("ë‹«ê¸°"),null).show()
     }
     private fun showVolumeSettings() {
         val audio=getSystemService(AudioManager::class.java)
@@ -924,66 +967,107 @@ class MainActivity : MuseActivity() {
             override fun onStopTrackingTouch(bar:android.widget.SeekBar){}
         })
         content.addView(label);content.addView(slider,LinearLayout.LayoutParams(-1,(64*resources.displayMetrics.density).toInt()));update()
-        controls=MuseAlertDialogBuilder(this).setTitle(funText("음량","音量","Volume")).setView(content).setNegativeButton(tr("닫기"),null).show()
+        controls=MuseAlertDialogBuilder(this).setTitle(funText("ìŒëŸ‰","éŸ³é‡","Volume")).setView(content).setNegativeButton(tr("ë‹«ê¸°"),null).show()
     }
 
     private fun showScreenTimeoutSettings() {
         controls = MuseAlertDialogBuilder(this)
-            .setTitle(UiText.text(this, "화면 자동 꺼짐", "画面の自動消灯", "Screen timeout"))
+            .setTitle(UiText.text(this, "í™”ë©´ ìžë™ êº¼ì§", "ç”»é¢ã®è‡ªå‹•æ¶ˆç¯", "Screen timeout"))
             .setSingleChoiceItems(arrayOf(
-                UiText.text(this, "켜기 · 일정 시간 후 꺼짐", "オン · 一定時間で消灯", "On · turn off after inactivity"),
-                UiText.text(this, "끄기 · Muse 화면 계속 켜기", "オフ · Muse画面を点灯したまま", "Off · keep Muse screen on")
+                UiText.text(this, "ì¼œê¸° Â· ì¼ì • ì‹œê°„ í›„ êº¼ì§", "ã‚ªãƒ³ Â· ä¸€å®šæ™‚é–“ã§æ¶ˆç¯", "On Â· turn off after inactivity"),
+                UiText.text(this, "ë„ê¸° Â· Muse í™”ë©´ ê³„ì† ì¼œê¸°", "ã‚ªãƒ• Â· Museç”»é¢ã‚’ç‚¹ç¯ã—ãŸã¾ã¾", "Off Â· keep Muse screen on")
             ), if (keepScreenAwake) 1 else 0) { dialog, choice ->
                 getSharedPreferences("reading", MODE_PRIVATE).edit().putBoolean("keep_screen_awake", choice == 1).apply()
                 releaseScreenAwake()
                 dialog.dismiss()
             }
-            .setNegativeButton(tr("닫기"), null).show()
+            .setNegativeButton(tr("ë‹«ê¸°"), null).show()
         if (keepScreenAwake) controls?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    /** Opens an Android settings page. The Charm reaches the same pages from its own Settings list. */
+    private fun openSystemSettings(action: String, fallback: String = android.provider.Settings.ACTION_SETTINGS) {
+        leftForCamera = true
+        try { startActivity(Intent(action)) }
+        catch (_: Exception) { runCatching { startActivity(Intent(fallback)) } }
+    }
+
+    private fun showAbout() {
+        controls = MuseAlertDialogBuilder(this)
+            .setTitle("About")
+            .setMessage("Muse on the Rabbit R1 " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")\n" +
+                "Android " + android.os.Build.VERSION.RELEASE + " Â· " + android.os.Build.MODEL + "\n\n" +
+                "Not affiliated with Meta or Rabbit.\nUpdates: run scripts/install.sh again.")
+            .setPositiveButton("OK", null).show()
+    }
+
+    /** The Charm walks a new owner through its controls once; this is the same tour on the R1. */
+    private fun maybeShowWalkthrough() {
+        if (BuildConfig.DEMO || !simpleMode || !connected || !hasWindowFocus() || isFinishing) return
+        val ui = getSharedPreferences("gadget_ui", MODE_PRIVATE)
+        if (ui.getBoolean("walkthrough_done", false)) return
+        if (controls?.isShowing == true) return
+        ui.edit().putBoolean("walkthrough_done", true).apply()
+        walkthroughStep(0)
+    }
+
+    private fun walkthroughStep(step: Int) {
+        val titles = arrayOf("Talk to Muse", "Screens", "Little things")
+        val bodies = arrayOf(
+            "Hold the side button and speak. Release to send.\nTap the side button to lock; tap again to wake.",
+            "Swipe up for camera, notes, chat, games and settings.\nSwipe down for the conversation.\nSwipe left for Today's Briefing.",
+            "Turn the R1 over and the Muse tumbles.\nPlug in a charger and it celebrates.\nHold the side button and turn the wheel for volume.")
+        if (step !in titles.indices) return
+        val builder = MuseAlertDialogBuilder(this).setTitle(titles[step]).setMessage(bodies[step])
+        builder.setPositiveButton(if (step == titles.lastIndex) "Done" else "Next") { _, _ ->
+            if (step < titles.lastIndex) walkthroughStep(step + 1)
+        }
+        builder.setNegativeButton("Skip", null)
+        controls = builder.show()
+    }
+
     private fun showReadingSettings() {
-        controls = MuseAlertDialogBuilder(this).setTitle(UiText.text(this, "읽기·음성 설정", "文字・音声設定", "Reading & voice"))
-            .setItems(arrayOf(UiText.text(this, "글자 크기", "文字サイズ", "Text size"), UiText.text(this, "음성 속도", "音声速度", "Voice speed"))) { _, choice ->
+        controls = MuseAlertDialogBuilder(this).setTitle(UiText.text(this, "ì½ê¸°Â·ìŒì„± ì„¤ì •", "æ–‡å­—ãƒ»éŸ³å£°è¨­å®š", "Reading & voice"))
+            .setItems(arrayOf(UiText.text(this, "ê¸€ìž í¬ê¸°", "æ–‡å­—ã‚µã‚¤ã‚º", "Text size"), UiText.text(this, "ìŒì„± ì†ë„", "éŸ³å£°é€Ÿåº¦", "Voice speed"))) { _, choice ->
                 val values = if(choice == 0) ReadingSettings.sizes else ReadingSettings.speeds
                 val current = if(choice == 0) ReadingSettings.size(this) else ReadingSettings.speed(this)
-                val labels = values.map { if(choice == 0) "${it.toInt()} sp" else "${it}×" }.toTypedArray()
-                controls = MuseAlertDialogBuilder(this).setTitle(if(choice == 0) UiText.text(this,"글자 크기","文字サイズ","Text size") else UiText.text(this,"음성 속도","音声速度","Voice speed"))
+                val labels = values.map { if(choice == 0) "${it.toInt()} sp" else "${it}Ã—" }.toTypedArray()
+                controls = MuseAlertDialogBuilder(this).setTitle(if(choice == 0) UiText.text(this,"ê¸€ìž í¬ê¸°","æ–‡å­—ã‚µã‚¤ã‚º","Text size") else UiText.text(this,"ìŒì„± ì†ë„","éŸ³å£°é€Ÿåº¦","Voice speed"))
                     .setSingleChoiceItems(labels, values.indexOfFirst { it == current }) { d, index ->
                         getSharedPreferences("reading", MODE_PRIVATE).edit().putFloat(if(choice == 0) "size" else "speed", values[index]).apply()
                         if(choice == 0) { screen.refreshTextSize(); if(hasConversation) renderConversation() }
                         else speech.stop()
                         d.dismiss()
-                    }.setNegativeButton(tr("닫기"),null).show()
-            }.setNegativeButton(tr("닫기"),null).show()
+                    }.setNegativeButton(tr("ë‹«ê¸°"),null).show()
+            }.setNegativeButton(tr("ë‹«ê¸°"),null).show()
     }
 
     private fun refreshLanguageControls() {
         refreshBatteryStatus()
         refreshFunStatus()
         refreshQuickControls()
-        conversationButton.text = tr("대화"); modeButton.text = tr("통역")
-        settingsButton.contentDescription=funText("설정","設定","Settings")
-        displayLanguageButton.text = "${UiText.language(this).flag} ⌄"
-        displayLanguageButton.contentDescription = tr("표시 언어")
+        conversationButton.text = tr("ëŒ€í™”"); modeButton.text = tr("í†µì—­")
+        settingsButton.contentDescription=funText("ì„¤ì •","è¨­å®š","Settings")
+        displayLanguageButton.text = "${UiText.language(this).flag} âŒ„"
+        displayLanguageButton.contentDescription = tr("í‘œì‹œ ì–¸ì–´")
         displayLanguageButton.isEnabled = !recording && !sending && !continuous
         paintButton(displayLanguageButton, false)
         languageRow.visibility = if (languageMode.interpreting) View.VISIBLE else View.GONE
-        inputButton.text = "${tr(languageMode.input.label)} ⌄"
-        inputButton.contentDescription = "입력 언어: ${languageMode.input.label}"
-        targetButton.text = "${tr(languageMode.target.label)} ⌄"
-        targetButton.contentDescription = "번역 언어: ${languageMode.target.label}"
+        inputButton.text = "${tr(languageMode.input.label)} âŒ„"
+        inputButton.contentDescription = "ìž…ë ¥ ì–¸ì–´: ${languageMode.input.label}"
+        targetButton.text = "${tr(languageMode.target.label)} âŒ„"
+        targetButton.contentDescription = "ë²ˆì—­ ì–¸ì–´: ${languageMode.target.label}"
         targetButton.visibility = if (languageMode.interpreting) View.VISIBLE else View.GONE
         swapButton.visibility = targetButton.visibility
         listOf(conversationButton, modeButton, inputButton, targetButton, swapButton).forEach { it.isEnabled = !recording && !sending && !continuous }
         continuousButton.visibility = if (languageMode.interpreting) View.VISIBLE else View.INVISIBLE
         continuousButton.isEnabled = continuous || (!recording && !sending)
-        continuousButton.text = if (continuous) { if (recording) "● 듣는 중 · 중지" else "■ 중지" } else "▶ 연속 통역"
+        continuousButton.text = if (continuous) { if (recording) "â— ë“£ëŠ” ì¤‘ Â· ì¤‘ì§€" else "â–  ì¤‘ì§€" } else "â–¶ ì—°ì† í†µì—­"
         continuousButton.text = tr(continuousButton.text.toString())
-        continuousButton.contentDescription = if (continuous) "연속 통역 중지" else "연속 통역 시작"
+        continuousButton.contentDescription = if (continuous) "ì—°ì† í†µì—­ ì¤‘ì§€" else "ì—°ì† í†µì—­ ì‹œìž‘"
         continuousButton.contentDescription = tr(continuousButton.contentDescription.toString())
-        swapButton.text = "⇄"
-        swapButton.contentDescription = "입력 언어와 번역 언어 교환"
+        swapButton.text = "â‡„"
+        swapButton.contentDescription = "ìž…ë ¥ ì–¸ì–´ì™€ ë²ˆì—­ ì–¸ì–´ êµí™˜"
         paintButton(conversationButton, !languageMode.interpreting)
         paintButton(modeButton, languageMode.interpreting)
         paintButton(inputButton, false); paintButton(targetButton, false); paintButton(swapButton, false)
@@ -992,7 +1076,7 @@ class MainActivity : MuseActivity() {
 
     private fun startContinuous() {
         if (!languageMode.interpreting || recording || sending || !historyLoaded) return
-        if (!connected || store.elevenLabs() == null) { screen.showNotice("Muse와 ElevenLabs 연결을 확인하세요."); return }
+        if (!connected || store.elevenLabs() == null) { screen.showNotice("Museì™€ ElevenLabs ì—°ê²°ì„ í™•ì¸í•˜ì„¸ìš”."); return }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return
         }
@@ -1019,11 +1103,11 @@ class MainActivity : MuseActivity() {
         val pending = sending
         sendJob?.cancel(); sendJob = null
         finishRecording(false); speech.stop(); turn++; activeTurn = null
-        sending = false; transcriptPending = false; turnTimeout?.cancel()
+        sending = false; transcriptPending = false; turnTimeout?.cancel(); connection?.finishTurn()
         endBriefingRequest("Briefing interrupted. Tap refresh to try again.")
         releaseScreenAwake()
         if (pending) { disconnect(); if (reconnect && foreground === this) connect() }
-        updateStatus("연속 통역 중지")
+        updateStatus("ì—°ì† í†µì—­ ì¤‘ì§€")
     }
 
     private fun saveLanguageMode() {
@@ -1033,13 +1117,13 @@ class MainActivity : MuseActivity() {
     }
 
     private fun chooseLanguage(target: Boolean) {
-        if (store.elevenLabs() == null) { screen.showNotice("ElevenLabs 등록이 필요합니다."); return }
+        if (store.elevenLabs() == null) { screen.showNotice("ElevenLabs ë“±ë¡ì´ í•„ìš”í•©ë‹ˆë‹¤."); return }
         val languages = InputLanguage.entries.filter { !target || it != InputLanguage.AUTO }
-        languageDialog = MuseAlertDialogBuilder(this).setTitle(tr(if (target) "번역할 언어" else "말하는 언어"))
+        languageDialog = MuseAlertDialogBuilder(this).setTitle(tr(if (target) "ë²ˆì—­í•  ì–¸ì–´" else "ë§í•˜ëŠ” ì–¸ì–´"))
             .setItems(languages.map { tr(it.label) }.toTypedArray()) { _, which ->
                 languageMode = if (target) languageMode.copy(target = languages[which]) else languageMode.copy(input = languages[which])
                 saveLanguageMode()
-            }.setNegativeButton(tr("닫기"), null).show()
+            }.setNegativeButton(tr("ë‹«ê¸°"), null).show()
     }
 
     private fun loadHistory() {
@@ -1124,7 +1208,7 @@ class MainActivity : MuseActivity() {
             .setTitle(tr("Device controls"))
             .setItems(arrayOf(if (paired) "Reconnect to Muse" else "Pair with Muse", "Android settings",
                 "Return to idle", "Show conversation", "Side button settings",
-                funText("Muse 다시 페어링", "Museと再ペアリング", "Pair with Muse again"),
+                funText("Muse ë‹¤ì‹œ íŽ˜ì–´ë§", "Museã¨å†ãƒšã‚¢ãƒªãƒ³ã‚°", "Pair with Muse again"),
                 if (simpleMode) "Show all features" else "Simple mode").map(::tr).toTypedArray()) { _, item ->
                 when (item) {
                     0 -> if (paired) { disconnect(); connect() } else startPairing()
@@ -1164,43 +1248,51 @@ class MainActivity : MuseActivity() {
     /**
      * Local addition: a Muse message this gadget did not ask for. Proactive messages are shown and spoken,
      * and so are answers threaded to this gadget's own turns; answers to messages typed on the phone or the
-     * web stay silent — they are shown in the conversation only.
+     * web stay silent â€” they are shown in the conversation only.
      */
     private var connectedAt = 0L
-    private var lastOwnSendAt = 0L // the three turn-sends mark this; echoes of our own question are not foreign
+    private var lastOwnSendAt = 0L // the three turn-sends mark this
     private var lastForeignUserAt = 0L // a user question arrived that this gadget did not send
-    private var lastForeignUserSeq = 0L // its chat sequence: this account's answers are unthreaded, but they
-    // follow their question directly, so the latest question before an answer decides who it belongs to
+    private var lastForeignUserSeq = 0L // its chat sequence: the latest question before an answer helps fallback ordering
     private var lastOwnUserSeq = 0L // our own question's chat sequence, once its echo is seen on the stream
+    private val ownUserTurnIds = LinkedHashSet<String>() // acknowledged / own-device user IDs kept across reconnects
     private val LONG_ANSWER = 260 // characters; past this the answer opens as a bubble to read
-    /** A user question visible on the account stream. Ours (acked ids, echoes right after a send) are not foreign. */
-    private fun noteUserMessage(id: String, seq: Long) {
-        val own = sending || connection?.isOwnTurnMessage(id) == true ||
-            android.os.SystemClock.elapsedRealtime() - lastOwnSendAt < 3000
-        // Our own question's chat sequence ends a foreign conversation's claim on later answers.
-        if (own) { if (seq > 0) lastOwnUserSeq = seq; return }
+    private fun rememberOwnTurnId(id: String) {
+        if (id.isBlank()) return
+        ownUserTurnIds.remove(id)
+        ownUserTurnIds.add(id)
+        while (ownUserTurnIds.size > 128) {
+            val it = ownUserTurnIds.iterator()
+            it.next()
+            it.remove()
+        }
+    }
+    /** A user question visible on the account stream, classified by protocol device_id and turn ack. */
+    private fun noteUserMessage(id: String, seq: Long, own: Boolean) {
+        if (own) {
+            rememberOwnTurnId(id)
+            if (seq > 0) lastOwnUserSeq = seq
+            return
+        }
         lastForeignUserAt = android.os.SystemClock.elapsedRealtime()
         if (seq > 0) lastForeignUserSeq = seq
     }
-    private fun receiveOutside(id: String, text: String, parent: String, messageSeq: Long, afterWake: Boolean = false) {
-        // Muse often answers "one sec", which ends the turn, then sends the real answer half a minute later as a
-        // message of its own. Ownership is read from the message itself: a blank parent answers nothing, and a
-        // parent this gadget sent or replied to makes it this gadget's news. On this account Muse does not thread
-        // answers (the parent field arrives empty), so the chat sequence decides: answers follow their question,
-        // and the latest question before an answer owns it — a question of ours makes it news for the owner, a
-        // foreign one keeps the gadget silent. Muse's tasks can occupy extra sequence slots between a foreign
-        // question and its answer, so a bounded range is matched, not one exact position.
-        val proactive = parent.isBlank()
+    private fun receiveOutside(id: String, text: String, candidate: OutsideRouting.Candidate, afterWake: Boolean = false) {
+        // Ownership is checked from protocol provenance (chat_context.device_id, reply_to_message_id,
+        // metadata.proactive_reply_to_message_id, and metadata.root_message_execution_id).
+        val resolved = candidate.copy(
+            ownTurn = candidate.ownTurn || (candidate.parent.isNotBlank() && (candidate.parent in ownUserTurnIds || connection?.isOwnTurnMessage(candidate.parent) == true)),
+            ownProactiveParent = candidate.ownProactiveParent || (candidate.proactiveParent.isNotBlank() && candidate.proactiveParent in ownUserTurnIds),
+        )
+        val proactive = resolved.parent.isBlank()
         val speak = OutsideRouting.shouldSpeak(
-            parent = parent,
-            messageSeq = messageSeq,
-            ownTurn = !proactive && connection?.isOwnTurnMessage(parent) == true,
+            candidate = resolved,
             seen = OutsideRouting.Seen(lastForeignUserSeq, lastOwnUserSeq, lastForeignUserAt.takeIf { it > 0 }),
             nowMs = android.os.SystemClock.elapsedRealtime(),
         )
         // Screen dark: light it first, and show the message once the Muse is back on screen
         // (shown at once, the waking screen wipes it).
-        if (asleepLink && speak && !afterWake) { wakeScreen(); screen.postDelayed({ receiveOutside(id, text, parent, messageSeq, true) }, 1500); return }
+        if (asleepLink && speak && !afterWake) { wakeScreen(); screen.postDelayed({ receiveOutside(id, text, resolved, true) }, 1500); return }
         val seen = getSharedPreferences("outside_messages", MODE_PRIVATE)
         val known = seen.getString("ids", "").orEmpty().split(',').filter { it.isNotBlank() }
         if (id in known) return
@@ -1212,7 +1304,7 @@ class MainActivity : MuseActivity() {
         // Only a message that will actually be delivered counts as seen; dropped ones stay eligible for redelivery.
         seen.edit().putString("ids", (known + id).takeLast(60).joinToString(",")).apply()
         if (!speak) {
-            // Strict ownership: foreign conversations are not this gadget's. Nothing is stored, shown or spoken.
+            // Strict ownership: foreign or unverified conversations are not this gadget's. Nothing is stored, shown or spoken.
             return
         }
         wakeScreen()
@@ -1246,6 +1338,220 @@ class MainActivity : MuseActivity() {
         turn.replies[key] = text
         historyStore.save(history); renderConversation()
     }
+
+    // Local addition: the gadget-app service. One running app, the app.*/files.* commands, the launcher.
+    private val appsEnabled: Boolean
+        get() = getSharedPreferences("gadget_ui", MODE_PRIVATE).getBoolean("apps_enabled", true)
+    private val gadgetApps: dev.cameronpak.muser1.gadgetapps.GadgetAppService by lazy {
+        val board = dev.cameronpak.muser1.gadgetapps.GadgetValidator.Board(
+            width = 480, height = 640, touch = true,
+            buttons = setOf(dev.cameronpak.muser1.gadgetapps.Gadget.BUTTON_PRIMARY), knob = true)
+        dev.cameronpak.muser1.gadgetapps.GadgetAppService(applicationContext, board, gadgetAppListener)
+    }
+    private var appOverlay: android.view.ViewGroup? = null
+    private var sideButtonAppControl = false
+    private val sideButtonAppExit = Runnable {
+        if (sideButtonAppControl && gadgetApps.isRunning) {
+            gadgetApps.stopFromUiAfterButton(
+                dev.cameronpak.muser1.gadgetapps.Gadget.BUTTON_PRIMARY,
+                dev.cameronpak.muser1.gadgetapps.Gadget.STOP_USER,
+            )
+        }
+    }
+
+
+    private val gadgetAppListener = object : dev.cameronpak.muser1.gadgetapps.GadgetAppService.Listener {
+        override fun showAppView(view: android.view.ViewGroup, title: String) {
+            wakeScreen(); stayAwake(); screen.setLocked(false)
+            view.setOnTouchListener { _, event -> gadgetApps.onTouch(event).let { false } }
+            screen.showOverlay(view)
+            appOverlay = view
+        }
+
+        override fun onAppStopped(name: String, reason: Int, message: String?) {
+            appOverlay = null
+            if (::screen.isInitialized && screen.parent != null) screen.hideOverlay()
+            val stopped = message
+            screen.flashPill(if (stopped != null) "APP STOPPED" else "$name closed", 4000)
+            screen.refreshSettings()
+        }
+
+        override fun onLog(line: String) { android.util.Log.i("MuseR1", "app: " + line.take(180)) }
+
+        override fun keepAwake(on: Boolean) {
+            // sys_keep_awake: hold the screen while an app wants it, up to a sane ceiling.
+            if (on) stayAwake() else releaseScreenAwake()
+        }
+
+        override fun brightness(percent: Int) {
+            if (percent in 1..100) setBrightness(percent / 100f)
+            else setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        }
+
+        override fun setLinkState(up: Boolean, notifyApp: Boolean) { gadgetApps.onLinkChanged(up) }
+        override fun requestFileRead(app: String, path: String, offset: Int, maxBytes: Int, opId: Int) {
+            scope.launch {
+                val link = connection
+                val vmPath = if (path.startsWith("~/")) {
+                    "workspace/gadgets/${path.removePrefix("~/")}"
+                } else {
+                    "workspace/gadgets/apps/$app/$path"
+                }
+                var fetchFailed = false
+                val bytes = if (link != null && connected) try {
+                    withContext(Dispatchers.IO) { link.file(vmPath, 8 * 1024 * 1024) }
+                } catch (failure: Exception) {
+                    fetchFailed = true
+                    android.util.Log.w("MuseR1", "gadget file read failed", failure)
+                    null
+                } else null
+                when {
+                    fetchFailed -> gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_FAILED)
+                    bytes == null -> gadgetApps.completeOp(opId,
+                        if (link == null || !connected) dev.cameronpak.muser1.gadgetapps.Gadget.ERR_OFFLINE
+                        else dev.cameronpak.muser1.gadgetapps.Gadget.ERR_NOT_FOUND)
+                    offset >= bytes.size -> gadgetApps.completeOp(opId, 0, byteArrayOf())
+                    else -> {
+                        val end = (offset.toLong() + maxBytes).coerceAtMost(bytes.size.toLong()).toInt()
+                        val chunk = bytes.copyOfRange(offset, end)
+                        gadgetApps.completeOp(opId, chunk.size, chunk)
+                    }
+                }
+            }
+        }
+
+        override fun requestStateSave(app: String, name: String, data: ByteArray, opId: Int) {
+            scope.launch {
+                val link = connection
+                var saveFailed = false
+                val okToVm = if (link != null && connected) try {
+                    withContext(Dispatchers.IO) { link.putFile("workspace/gadgets/devices/r1/state/$app/$name", data) }
+                } catch (failure: Exception) {
+                    saveFailed = true
+                    android.util.Log.w("MuseR1", "gadget state save failed", failure)
+                    false
+                } else false
+                gadgetApps.completeOp(opId, when {
+                    okToVm || !connected -> 0
+                    saveFailed -> dev.cameronpak.muser1.gadgetapps.Gadget.ERR_FAILED
+                    else -> dev.cameronpak.muser1.gadgetapps.Gadget.ERR_OFFLINE
+                })
+            }
+        }
+
+        override fun requestStateLoad(app: String, name: String, maxBytes: Int, opId: Int) {
+            scope.launch {
+                val link = connection
+                var fetchFailed = false
+                val bytes = if (link != null && connected) try {
+                    withContext(Dispatchers.IO) {
+                        link.file("workspace/gadgets/devices/r1/state/$app/$name", maxBytes + 1)
+                    }
+                } catch (failure: Exception) {
+                    fetchFailed = true
+                    android.util.Log.w("MuseR1", "gadget state load failed", failure)
+                    null
+                } else null
+                when {
+                    fetchFailed -> gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_FAILED)
+                    bytes != null && bytes.size > maxBytes -> gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_TOO_LARGE)
+                    bytes != null -> gadgetApps.completeOp(opId, bytes.size, bytes)
+                    else -> {
+                        val local = try {
+                            gadgetApps.store.loadState(app, name)
+                        } catch (failure: dev.cameronpak.muser1.gadgetapps.GadgetAppStore.StoreException) {
+                            android.util.Log.w("MuseR1", "local gadget state could not be read", failure)
+                            gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_FAILED)
+                            return@launch
+                        }
+                        when {
+                            local == null -> gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_NOT_FOUND)
+                            local.size > maxBytes -> gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_TOO_LARGE)
+                            else -> gadgetApps.completeOp(opId, local.size, local)
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun requestChatSend(app: String, text: String, opId: Int) {
+            scope.launch {
+                val link = connection
+                if (link == null || !connected) { gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_OFFLINE); return@launch }
+                runCatching { link.sendText(text) }
+                    .onSuccess { gadgetApps.completeOp(opId, 0) }
+                    .onFailure { gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_OFFLINE) }
+            }
+        }
+
+        override fun chatMessages(): List<dev.cameronpak.muser1.gadgetapps.GadgetHost.ChatMessage> {
+            return history.takeLast(8).mapIndexed { index, turn ->
+                dev.cameronpak.muser1.gadgetapps.GadgetHost.ChatMessage(
+                    id = history.size - history.takeLast(8).size + index,
+                    role = if (turn.user == null) dev.cameronpak.muser1.gadgetapps.Gadget.ROLE_MUSE else dev.cameronpak.muser1.gadgetapps.Gadget.ROLE_USER,
+                    text = ((turn.user ?: "") + "\n" + turn.replies.values.joinToString("\n")).take(4096),
+                    done = true,
+                )
+            }
+        }
+
+        override fun museMode(): Int = when {
+            recording -> dev.cameronpak.muser1.gadgetapps.Gadget.MUSE_LISTENING
+            sending || museBusy -> dev.cameronpak.muser1.gadgetapps.Gadget.MUSE_THINKING
+            speech.hasPlayback -> dev.cameronpak.muser1.gadgetapps.Gadget.MUSE_SPEAKING
+            else -> dev.cameronpak.muser1.gadgetapps.Gadget.MUSE_IDLE
+        }
+
+        override fun museCaption(): String = lastTranscript.orEmpty().take(4096)
+    }
+
+    private var lastTranscript: String? = null
+
+    /** device.guide's structured capabilities: only what this build really serves. */
+    private fun capabilitiesJson(): org.json.JSONObject {
+        val wasm = org.json.JSONObject()
+            .put("enabled", appsEnabled)
+            .put("api", dev.cameronpak.muser1.gadgetapps.GadgetApi.V1_3.version)
+            .put("api_parts", dev.cameronpak.muser1.gadgetapps.GadgetApi.V1_3.apiParts)
+            .put("api_command", "app.api")
+            .put("budget_kb", dev.cameronpak.muser1.gadgetapps.GadgetApi.V1_3.limits.budgetBytes / 1024)
+            .put("device_dir", "workspace/gadgets/apps")
+        val board = org.json.JSONObject()
+            .put("width", 480).put("height", 640).put("round", false)
+            .put("touch", true).put("buttons", org.json.JSONArray().put("primary"))
+            .put("exit_hold", "primary")
+        return org.json.JSONObject().put("board", board).put("devices", org.json.JSONArray()).put("wasm", wasm)
+    }
+
+    /** The Markdown guide Muse reads when apps are on. */
+    private val appGuide: String
+        get() = """
+# Rabbit r1
+
+A pocket gadget with a 2.9 inch portrait touchscreen (480 by 640), a speaker, a microphone, a side
+button and a scroll wheel.
+
+## Gadget apps
+
+This device runs small WebAssembly apps you write (API 1.3, module "gadget"). Save gadget.h,
+build.py and hello.c from the SDK into ~/gadget-sdk/, build the app on your VM, then:
+
+1. files.put with {"path": "...", "name": "apps/<id>.wasm"} to stage the module here (256 KB max).
+2. app.install with {"path": "apps/<id>.wasm", "id": "<id>"} to keep it in the launcher.
+3. app.run with {"id": "<id>"} to run an installed app, or {"path": "workspace/gadgets/apps/<id>"} to run a VM app directly.
+   app.stop brings the face back.
+4. app.status and app.logs tell you what happened; app.api {"part": 0} fetches the machine-readable API.
+
+The screen is 480 by 640, portrait and touch-enabled. The primary talk button's 2-second hold
+closes the app; an on-screen Close control or app.stop also works. Memory budget 2 MB; 4 million
+instructions per callback; 8 timers; 256 objects. Device APIs are not advertised because this
+build has no registered sensors or actuators.
+
+Alarms and timers: this device has its own. Use clock.set_timer and clock.set_alarm; they ring on
+the device even with its screen off. Cards: display.show_weather, display.show_score,
+display.show_card and display.show_briefing work while an app is not running.
+"""
+
     private fun receiveExtra(link: MuseConnection, kind: String, data: org.json.JSONObject) {
         when (kind) {
             "status" -> screen.activityNote = data.optString("text")
@@ -1310,11 +1616,11 @@ class MainActivity : MuseActivity() {
         wakeScreen(); stayAwake(); screen.setLocked(false)
         fun word(name: String) = params.optString(name).let { if (it == "null") "" else it.trim() }
         addToChat("card-$key", when (kind) {
-            "weather" -> "**Weather**" + (if (word("location").isBlank()) "" else ": " + word("location")) + "\n" + listOf(word("condition"), word("temperature") + "°",
-                word("rain_percent").takeIf { it.isNotBlank() }?.let { "$it% rain" }.orEmpty(), word("wind")).filter { it.isNotBlank() && it != "°" }.joinToString(" · ")
-            "score" -> "**" + listOf(word("league"), word("status")).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Score" } + "**\n" +
-                word("away_team") + " " + word("away_score") + " · " + word("home_team") + " " + word("home_score") + (if (word("detail").isBlank()) "" else "\n" + word("detail"))
-            else -> "**" + word("title") + "**" + (if (word("label").isBlank()) "" else " · " + word("label")) + "\n" + word("body")
+            "weather" -> "**Weather**" + (if (word("location").isBlank()) "" else ": " + word("location")) + "\n" + listOf(word("condition"), word("temperature") + "Â°",
+                word("rain_percent").takeIf { it.isNotBlank() }?.let { "$it% rain" }.orEmpty(), word("wind")).filter { it.isNotBlank() && it != "Â°" }.joinToString(" Â· ")
+            "score" -> "**" + listOf(word("league"), word("status")).filter { it.isNotBlank() }.joinToString(" Â· ").ifBlank { "Score" } + "**\n" +
+                word("away_team") + " " + word("away_score") + " Â· " + word("home_team") + " " + word("home_score") + (if (word("detail").isBlank()) "" else "\n" + word("detail"))
+            else -> "**" + word("title") + "**" + (if (word("label").isBlank()) "" else " Â· " + word("label")) + "\n" + word("body")
         })
         scope.launch {
             val picture = cardPicture()
@@ -1322,6 +1628,141 @@ class MainActivity : MuseActivity() {
             screen.showOverlay(AnswerCard(this@MainActivity, kind, params, MuseTheme.accentBright(this@MainActivity), picture) { screen.hideOverlay() })
         }
     }
+    // Local addition: the gadget-app commands (app.* and files.*) plus device.guide's capabilities.
+    private fun museCommand(link: MuseConnection, requestId: String, command: String, params: org.json.JSONObject) {
+        if (!appsEnabled && command != "app.api") {
+            link.commandResult(requestId, false, error = "unavailable: Run apps is switched off on the device")
+            return
+        }
+        if (command == "app.run" || command == "app.install") {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    if (command == "app.run" && params.optString("path").isBlank() ||
+                        command == "app.install" && params.optString("path").isBlank()) {
+                        gadgetApps.handle(command, params)
+                    } else {
+                        val path = params.optString("path").trim()
+                        val local = if (command == "app.install") gadgetApps.store.readFile(path) else null
+                        val bytes = local ?: run {
+                            val vmPath = gadgetVmModulePath(path)
+                                ?: return@withContext org.json.JSONObject()
+                                    .put("ok", false).put("error", org.json.JSONObject()
+                                        .put("code", "bad_path").put("message", "path must be an app folder or .wasm file under workspace/gadgets/apps"))
+                            val fetchStart = android.os.SystemClock.elapsedRealtime()
+                            val module = link.file(vmPath, dev.cameronpak.muser1.gadgetapps.GadgetAppStore.MAX_MODULE_BYTES + 1)
+                                ?: return@withContext org.json.JSONObject()
+                                    .put("ok", false).put("error", org.json.JSONObject()
+                                        .put("code", "fetch_failed").put("message", "could not read $vmPath from the Muse VM"))
+                            if (module.size > dev.cameronpak.muser1.gadgetapps.GadgetAppStore.MAX_MODULE_BYTES) {
+                                return@withContext org.json.JSONObject()
+                                    .put("ok", false).put("error", org.json.JSONObject()
+                                        .put("code", "fetch_failed").put("message", "module exceeds 256 KB"))
+                            }
+                            if (command == "app.run") {
+                                return@withContext gadgetApps.runModule(module, android.os.SystemClock.elapsedRealtime() - fetchStart)
+                            }
+                            module
+                        }
+                        if (command == "app.install") gadgetApps.installModule(bytes, params)
+                        else gadgetApps.runModule(bytes)
+                    }
+                } ?: org.json.JSONObject().put("ok", false).put("error", org.json.JSONObject()
+                    .put("code", "unknown_command").put("message", "gadget app command was not handled"))
+                link.commandResult(requestId, result.optBoolean("ok"), result.optJSONObject("payload"),
+                    result.optJSONObject("error")?.let { "${it.optString("code")}: ${it.optString("message")}" })
+            }
+            return
+        }
+        when (command) {
+            "device.guide" -> link.commandResult(requestId, true, org.json.JSONObject()
+                .put("format", "markdown")
+                .put("guide", appGuide)
+                .put("capabilities", capabilitiesJson()))
+            "files.put" -> {
+                val path = params.optString("path").trim()
+                val name = params.optString("name").trim().ifBlank { path.substringAfterLast('/') }
+                val expected = params.optString("sha256").takeIf { it.isNotBlank() }
+                if (path.isBlank() || name.isBlank()) {
+                    link.commandResult(requestId, false, error = "missing_param: path and name are required")
+                    return
+                }
+                if (!gadgetApps.store.validFileName(name)) {
+                    link.commandResult(requestId, false, error = "bad_name: a name is folders and a file of A-Z, a-z, 0-9, '.', '-' and '_'")
+                    return
+                }
+                scope.launch {
+                    val bytes = withContext(Dispatchers.IO) { runCatching { link.file(path) }.getOrNull() }
+                    when {
+                        bytes == null || bytes.isEmpty() -> link.commandResult(requestId, false, error = "fetch_failed: the device could not read $path from this VM")
+                        bytes.size > 3 * 1024 * 1024 -> link.commandResult(requestId, false, error = "too_large: up to 3 MB per file")
+                        else -> {
+                            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                            if (expected != null && !digest.equals(expected, ignoreCase = true)) {
+                                link.commandResult(requestId, false, error = "hash_mismatch: build it again")
+                            } else {
+                                val saveResult = try {
+                                    val replaced = gadgetApps.store.hasFile(name)
+                                    val saved = gadgetApps.store.saveFile(name, bytes)
+                                    Triple(saved, replaced, gadgetApps.store.freeFileBytes())
+                                } catch (failure: dev.cameronpak.muser1.gadgetapps.GadgetAppStore.StoreException) {
+                                    link.commandResult(requestId, false, error = "storage_error: ${failure.message ?: "gadget file could not be stored"}")
+                                    return@launch
+                                }
+                                if (!saveResult.first) {
+                                    link.commandResult(requestId, false, error = "no_space: file could not be stored within the gadget's file limit")
+                                } else {
+                                    link.commandResult(requestId, true, org.json.JSONObject()
+                                        .put("name", name).put("bytes", bytes.size).put("sha256", digest)
+                                        .put("replaced", saveResult.second).put("free_bytes", saveResult.third))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "files.list" -> {
+                try {
+                    val files = org.json.JSONArray()
+                    for (f in gadgetApps.store.listFiles()) files.put(org.json.JSONObject().put("name", f.first).put("bytes", f.second))
+                    link.commandResult(requestId, true, org.json.JSONObject()
+                        .put("files", files)
+                        .put("files_bytes", gadgetApps.store.totalFileBytes())
+                        .put("free_bytes", gadgetApps.store.freeFileBytes())
+                        .put("total_bytes", dev.cameronpak.muser1.gadgetapps.GadgetAppStore.MAX_FILES_BYTES))
+                } catch (failure: dev.cameronpak.muser1.gadgetapps.GadgetAppStore.StoreException) {
+                    link.commandResult(requestId, false, error = "storage_error: ${failure.message ?: "gadget files are unavailable"}")
+                }
+            }
+            "files.remove" -> {
+                val name = params.optString("name")
+                try {
+                    val removed = gadgetApps.store.removeFile(name)
+                    link.commandResult(requestId, true, org.json.JSONObject().put("removed", removed).put("free_bytes", gadgetApps.store.freeFileBytes()))
+                } catch (failure: dev.cameronpak.muser1.gadgetapps.GadgetAppStore.StoreException) {
+                    link.commandResult(requestId, false, error = "storage_error: ${failure.message ?: "gadget file could not be removed"}")
+                }
+            }
+            else -> {
+                val result = gadgetApps.handle(command, params)
+                if (result == null) link.commandResult(requestId, false, error = "unknown command")
+                else link.commandResult(requestId, result.optBoolean("ok"), result.optJSONObject("payload"),
+                    result.optJSONObject("error")?.let { "${it.optString("code")}: ${it.optString("message")}" })
+            }
+        }
+    }
+
+    private fun gadgetVmModulePath(path: String): String? {
+        val clean = path.trim().trimStart('/')
+        if (clean.isBlank() || clean.contains('\\') || clean.split('/').any { it.isBlank() || it == "." || it == ".." }) return null
+        if (!clean.matches(Regex("[A-Za-z0-9._/-]{1,256}"))) return null
+        val rooted = when {
+            clean.startsWith("workspace/gadgets/apps/") -> clean
+            clean.startsWith("apps/") -> "workspace/gadgets/$clean"
+            else -> return null
+        }
+        return if (rooted.endsWith(".wasm")) rooted else "$rooted/app.wasm"
+    }
+
     private fun museClock(link: MuseConnection, requestId: String, command: String, params: org.json.JSONObject) {
         if (command == "device.status") {
             val status = runCatching {
@@ -1580,7 +2021,7 @@ class MainActivity : MuseActivity() {
         val fullReply = current.replies.getValue(id)
         if (fullReply.isNotBlank() && !replyStarted) {
             replyStarted = true; clearReplyWaiting()
-            updateStatus(funText("답변 받는 중", "応答を受信中", "Receiving reply"))
+            updateStatus(funText("ë‹µë³€ ë°›ëŠ” ì¤‘", "å¿œç­”ã‚’å—ä¿¡ä¸­", "Receiving reply"))
         }
         run {
             val stream = replyStreams.getOrPut(id) { ReplySpeechStream() }
@@ -1594,7 +2035,7 @@ class MainActivity : MuseActivity() {
             }
         }
         if (done) {
-            sending = false; turnTimeout?.cancel(); updateStatus("REPLY RECEIVED")
+            sending = false; turnTimeout?.cancel(); connection?.finishTurn(); updateStatus("REPLY RECEIVED")
             if (simpleMode && fullReply.length > LONG_ANSWER) screen.post { screen.openAnswer() }
             if (current.replies.getValue(id).isBlank() && continuous) { stopContinuous(); return }
             if (quietMode || replySpeechStopped || !speech.hasPlayback) {
@@ -1630,7 +2071,7 @@ class MainActivity : MuseActivity() {
         val command=ReminderCommand.parse(text,interpreting) ?: LocalClockCommand.parse(text,interpreting) ?: return false
         sending=false;transcriptPending=false;turnTimeout?.cancel()
         releaseScreenAwake()
-        val notice=UiText.text(this,"R1 알람·타이머 화면에서 확인해 주세요. 아직 설정을 확정하지 않았습니다.","R1のアラーム画面で確認してください。まだ確定していません。","Confirm on the R1 clock screen. Not scheduled yet.")
+        val notice=UiText.text(this,"R1 ì•ŒëžŒÂ·íƒ€ì´ë¨¸ í™”ë©´ì—ì„œ í™•ì¸í•´ ì£¼ì„¸ìš”. ì•„ì§ ì„¤ì •ì„ í™•ì •í•˜ì§€ ì•Šì•˜ìŠµë‹ˆë‹¤.","R1ã®ã‚¢ãƒ©ãƒ¼ãƒ ç”»é¢ã§ç¢ºèªã—ã¦ãã ã•ã„ã€‚ã¾ã ç¢ºå®šã—ã¦ã„ã¾ã›ã‚“ã€‚","Confirm on the R1 clock screen. Not scheduled yet.")
         if(!voice)activeTurn=ConversationTurn().also{it.user=text;history.add(it)}
         activeTurn?.replies?.set("local-clock",notice);historyStore.save(history);renderConversation();updateStatus("READY")
         showClockPanel(command)
@@ -1649,6 +2090,7 @@ class MainActivity : MuseActivity() {
     override fun onResume() {
         super.onResume()
         foreground = this
+        if (gadgetApps.isRunning) gadgetApps.onScreenChanged(true)
         if (::screen.isInitialized) { lockJob?.cancel(); screen.setLocked(false); screen.music.start(); watchClock(); refreshQueuedNotes()
             bluetoothPage?.takeIf { it.view.isAttachedToWindow }?.start() }
         if (::screen.isInitialized && wokeFromStop) { wokeFromStop = false; screen.postDelayed({ screen.wake() }, 400) }
@@ -1707,24 +2149,24 @@ class MainActivity : MuseActivity() {
             getSharedPreferences("local_clock", MODE_PRIVATE).edit().putString("entries",fixtures.toString()).commit()
         }
         refreshClockStatus()
-        val user = UiText.text(this, "산책 준비물을 알려줘.", "散歩の持ち物を教えて。", "What should I bring for a walk?")
-        val answer = UiText.text(this, "물과 편한 신발을 챙기세요. 날씨도 확인해요.", "水と歩きやすい靴を。天気も確認しましょう。", "Bring water and comfortable shoes. Check the weather before leaving.")
+        val user = UiText.text(this, "ì‚°ì±… ì¤€ë¹„ë¬¼ì„ ì•Œë ¤ì¤˜.", "æ•£æ­©ã®æŒã¡ç‰©ã‚’æ•™ãˆã¦ã€‚", "What should I bring for a walk?")
+        val answer = UiText.text(this, "ë¬¼ê³¼ íŽ¸í•œ ì‹ ë°œì„ ì±™ê¸°ì„¸ìš”. ë‚ ì”¨ë„ í™•ì¸í•´ìš”.", "æ°´ã¨æ­©ãã‚„ã™ã„é´ã‚’ã€‚å¤©æ°—ã‚‚ç¢ºèªã—ã¾ã—ã‚‡ã†ã€‚", "Bring water and comfortable shoes. Check the weather before leaving.")
         val turn = when (scene) {
-            "translate" -> ConversationTurn("가까운 카페가 어디인가요?", linkedMapOf("demo" to "近くのカフェはどこですか？"), "일본어")
-            "photo" -> ConversationTurn(UiText.text(this,"[사진] 이 안내문을 번역해 줘.","[写真] この案内を翻訳して。","[Photo] Translate this sign."), linkedMapOf("demo" to UiText.text(this,"OPEN 9:00–18:00\n영업시간: 오전 9시~오후 6시","OPEN 9:00–18:00\n営業時間：午前9時〜午後6時","OPEN 9:00–18:00\nOpening hours: 9 AM to 6 PM")))
+            "translate" -> ConversationTurn("ê°€ê¹Œìš´ ì¹´íŽ˜ê°€ ì–´ë””ì¸ê°€ìš”?", linkedMapOf("demo" to "è¿‘ãã®ã‚«ãƒ•ã‚§ã¯ã©ã“ã§ã™ã‹ï¼Ÿ"), "ì¼ë³¸ì–´")
+            "photo" -> ConversationTurn(UiText.text(this,"[ì‚¬ì§„] ì´ ì•ˆë‚´ë¬¸ì„ ë²ˆì—­í•´ ì¤˜.","[å†™çœŸ] ã“ã®æ¡ˆå†…ã‚’ç¿»è¨³ã—ã¦ã€‚","[Photo] Translate this sign."), linkedMapOf("demo" to UiText.text(this,"OPEN 9:00â€“18:00\nì˜ì—…ì‹œê°„: ì˜¤ì „ 9ì‹œ~ì˜¤í›„ 6ì‹œ","OPEN 9:00â€“18:00\nå–¶æ¥­æ™‚é–“ï¼šåˆå‰9æ™‚ã€œåˆå¾Œ6æ™‚","OPEN 9:00â€“18:00\nOpening hours: 9 AM to 6 PM")))
             else -> ConversationTurn(user, linkedMapOf("demo" to answer))
         }
         history.add(turn); historyLoaded = true
         languageMode = LanguageMode(scene == "translate", InputLanguage.KOREAN, InputLanguage.JAPANESE)
         quietMode = scene != "avatar-speaking"; refreshLanguageControls(); refreshQuickControls(); renderConversation()
-        status.text = "OFFLINE DEMO · SAMPLE DATA"
+        status.text = "OFFLINE DEMO Â· SAMPLE DATA"
         scope.launch {
             historyStore.save(history)
-            val memo = UiText.text(this@MainActivity,"물 사기\n산책 경로 확인\n카메라 충전","水を買う\n散歩コースを確認\nカメラを充電","Buy water\nCheck the walking route\nCharge the camera")
+            val memo = UiText.text(this@MainActivity,"ë¬¼ ì‚¬ê¸°\nì‚°ì±… ê²½ë¡œ í™•ì¸\nì¹´ë©”ë¼ ì¶©ì „","æ°´ã‚’è²·ã†\næ•£æ­©ã‚³ãƒ¼ã‚¹ã‚’ç¢ºèª\nã‚«ãƒ¡ãƒ©ã‚’å……é›»","Buy water\nCheck the walking route\nCharge the camera")
             LibraryStore(this@MainActivity).save(listOf(
                 SavedItem("demo-favorite","favorite",user,answer,0),
-                SavedItem("demo-memo","memo",UiText.text(this@MainActivity,"주말 준비","週末の準備","Weekend plan"),memo,0),
-                SavedItem("demo-todo","todo",UiText.text(this@MainActivity,"주말 할 일","週末のタスク","Weekend checklist"),memo,0,memo.lines().mapIndexed { i,t -> TaskItem(t,i==0) })
+                SavedItem("demo-memo","memo",UiText.text(this@MainActivity,"ì£¼ë§ ì¤€ë¹„","é€±æœ«ã®æº–å‚™","Weekend plan"),memo,0),
+                SavedItem("demo-todo","todo",UiText.text(this@MainActivity,"ì£¼ë§ í•  ì¼","é€±æœ«ã®ã‚¿ã‚¹ã‚¯","Weekend checklist"),memo,0,memo.lines().mapIndexed { i,t -> TaskItem(t,i==0) })
             ))
             delay(300)
             when (scene) {
@@ -1737,7 +2179,7 @@ class MainActivity : MuseActivity() {
                 "reading" -> showReadingSettings()
                 "quick" -> showQuickQuestions()
                 "languages" -> showDisplayLanguages()
-                "keyboard" -> showComposer(UiText.text(this@MainActivity,"일본어로 인사하는 법을 알려줘.","韓国語の挨拶を教えて。","How do I say hello in Korean?"))
+                "keyboard" -> showComposer(UiText.text(this@MainActivity,"ì¼ë³¸ì–´ë¡œ ì¸ì‚¬í•˜ëŠ” ë²•ì„ ì•Œë ¤ì¤˜.","éŸ“å›½èªžã®æŒ¨æ‹¶ã‚’æ•™ãˆã¦ã€‚","How do I say hello in Korean?"))
                 "tasks", "favorites" -> startActivity(Intent(this@MainActivity,LibraryActivity::class.java).putExtra("mode",if(scene=="tasks")2 else 1))
             }
         }
@@ -1759,7 +2201,7 @@ class MainActivity : MuseActivity() {
     private fun showSetupDoctor() {
         val findings = doctorFindings()
         MuseAlertDialogBuilder(this).setTitle(tr("Setup check"))
-            .setItems(findings.map { (when (it.verdict) { true -> "✓ "; false -> "✗ "; null -> "· " }) + it.title }.toTypedArray()) { _, which ->
+            .setItems(findings.map { (when (it.verdict) { true -> "âœ“ "; false -> "âœ— "; null -> "Â· " }) + it.title }.toTypedArray()) { _, which ->
                 showFinding(findings[which])
             }
             .setPositiveButton("Close", null).show()
@@ -1779,7 +2221,7 @@ class MainActivity : MuseActivity() {
     private fun runKeymapTest() {
         val before = SideButtonService.lastPairingKeyAt
         doctorKeymapTested = true
-        screen.showNotice("Press and hold the side button for two seconds…")
+        screen.showNotice("Press and hold the side button for two secondsâ€¦")
         scope.launch {
             delay(6000)
             if (recording || sending || foreground !== this@MainActivity) return@launch // never clobber a live turn
@@ -1973,8 +2415,8 @@ class MainActivity : MuseActivity() {
                     endBriefingRequest("Connection lost. Tap refresh to try again.")
                     if(hasConversation)renderConversation()
                     if(current.pairingRejected) {
-                        screen.showNotice(funText("Muse 인증을 다시 연결해야 합니다.\n빈 배경을 길게 누르고 ‘Muse 다시 페어링’을 선택하세요.\n대화 기록과 음성 설정은 유지됩니다.",
-                            "Museの再ペアリングが必要です。\n背景を長押しして「Museと再ペアリング」を選んでください。履歴と音声設定は保持されます。",
+                        screen.showNotice(funText("Muse ì¸ì¦ì„ ë‹¤ì‹œ ì—°ê²°í•´ì•¼ í•©ë‹ˆë‹¤.\në¹ˆ ë°°ê²½ì„ ê¸¸ê²Œ ëˆ„ë¥´ê³  â€˜Muse ë‹¤ì‹œ íŽ˜ì–´ë§â€™ì„ ì„ íƒí•˜ì„¸ìš”.\nëŒ€í™” ê¸°ë¡ê³¼ ìŒì„± ì„¤ì •ì€ ìœ ì§€ë©ë‹ˆë‹¤.",
+                            "Museã®å†ãƒšã‚¢ãƒªãƒ³ã‚°ãŒå¿…è¦ã§ã™ã€‚\nèƒŒæ™¯ã‚’é•·æŠ¼ã—ã—ã¦ã€ŒMuseã¨å†ãƒšã‚¢ãƒªãƒ³ã‚°ã€ã‚’é¸ã‚“ã§ãã ã•ã„ã€‚å±¥æ­´ã¨éŸ³å£°è¨­å®šã¯ä¿æŒã•ã‚Œã¾ã™ã€‚",
                             "Muse pairing needs renewal.\nHold the background and choose Pair with Muse again. History and voice settings are preserved."))
                     } else scheduleReconnect(current.authenticationRejected)
                 }
@@ -1987,13 +2429,14 @@ class MainActivity : MuseActivity() {
                 if (connection !== current || recording) return@runOnUiThread
                 if (!localTranscript) receiveTranscript(text)
             } }, ::recordConnectionDiagnostic, refreshDeviceId=store.identity.nodeId,
-            onOutside = { id, text, parent, messageSeq -> runOnUiThread { if (connection === current) receiveOutside(id, text, parent, messageSeq) } },
-            onUserMessage = { id, seq -> runOnUiThread { if (connection === current) noteUserMessage(id, seq) } },
+            onOutsideCandidate = { id, text, candidate -> runOnUiThread { if (connection === current) receiveOutside(id, text, candidate) } },
+            onUserMessageClassified = { id, seq, own -> runOnUiThread { if (connection === current) noteUserMessage(id, seq, own) } },
             onActivity = { code -> runOnUiThread { if (connection === current) museActivity(code) } },
             onImages = { id, paths -> runOnUiThread { if (connection === current) receiveImages(id, paths) } },
             onShowImage = { requestId, path, durationMs -> runOnUiThread { if (connection === current) showMuseImage(current, requestId, path, durationMs) } },
             onExtra = { kind, data -> runOnUiThread { if (connection === current) receiveExtra(current, kind, data) } },
             onClock = { requestId, command, params -> runOnUiThread { if (connection === current) museClock(current, requestId, command, params) } },
+            onCommand = { requestId, command, params -> runOnUiThread { if (connection === current) museCommand(current, requestId, command, params) } },
             onOptions = { messageId, widgetId, labels -> val dark = asleepLink; runOnUiThread { wakeScreen() }; screen.postDelayed({
                 if (connection !== current) return@postDelayed
                 stayAwake()
@@ -2004,6 +2447,8 @@ class MainActivity : MuseActivity() {
                         .put("option_index", index).put("interaction_id", java.util.UUID.randomUUID().toString()))
                 }
             }, if (dark) 1500L else 0L) })
+        lastOwnSendAt = 0L; lastForeignUserAt = 0L; lastForeignUserSeq = 0L; lastOwnUserSeq = 0L
+        current.seedOwnUserIds(ownUserTurnIds)
         connection = current
         current.voiceReplies = museVoice
         scope.launch {
@@ -2017,6 +2462,7 @@ class MainActivity : MuseActivity() {
                 noteRetry?.cancel(); noteRetry = scope.launch { delay(2500); sendWaitingNotes() }
                 // Local addition: pull the paired Muse's own avatar and show it.
                 screen.refreshAvatar()
+                maybeShowWalkthrough()
                 // Check now, then every few minutes while connected, so a changed avatar shows up by itself.
                 avatarSyncJob?.cancel()
                 avatarSyncJob = scope.launch(Dispatchers.IO) {
@@ -2050,7 +2496,7 @@ class MainActivity : MuseActivity() {
     }
 
     private fun startCapture(automatic: Boolean) {
-        if(funModes.mode=="practice" && store.elevenLabs()==null){screen.showNotice(funText("음성 회화 연습에는 ElevenLabs 음성 인식 설정이 필요합니다. 키보드로도 연습할 수 있습니다.","音声練習にはElevenLabsの設定が必要です。文字でも練習できます。","Voice practice needs ElevenLabs speech recognition. You can also practice with the keyboard."));return}
+        if(funModes.mode=="practice" && store.elevenLabs()==null){screen.showNotice(funText("ìŒì„± íšŒí™” ì—°ìŠµì—ëŠ” ElevenLabs ìŒì„± ì¸ì‹ ì„¤ì •ì´ í•„ìš”í•©ë‹ˆë‹¤. í‚¤ë³´ë“œë¡œë„ ì—°ìŠµí•  ìˆ˜ ìžˆìŠµë‹ˆë‹¤.","éŸ³å£°ç·´ç¿’ã«ã¯ElevenLabsã®è¨­å®šãŒå¿…è¦ã§ã™ã€‚æ–‡å­—ã§ã‚‚ç·´ç¿’ã§ãã¾ã™ã€‚","Voice practice needs ElevenLabs speech recognition. You can also practice with the keyboard."));return}
         if (!historyLoaded || recording || languageDialog?.isShowing == true || controls?.isShowing == true || clearDialog?.isShowing == true) return
         // The side button starts a normal turn; abandon any pending briefing request first.
         if (briefingRequestActive) sendJob?.cancel()
@@ -2077,7 +2523,7 @@ class MainActivity : MuseActivity() {
             transcriptPending = false
             turn++
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            updateStatus(if (automatic) "● 마이크 켜짐 · 말이 끝나면 자동 번역" else "LISTENING")
+            updateStatus(if (automatic) "â— ë§ˆì´í¬ ì¼œì§ Â· ë§ì´ ëë‚˜ë©´ ìžë™ ë²ˆì—­" else "LISTENING")
             screen.showRecording(history)
         } catch (_: Exception) { recorder = null; updateStatus("MICROPHONE UNAVAILABLE") }
     }
@@ -2086,7 +2532,17 @@ class MainActivity : MuseActivity() {
 
     internal val hasPlayback get() = speech.hasPlayback
 
-    internal fun beginSideButtonRecording(): Boolean {
+    internal fun beginSideButtonRecording(pressedAt: Long = android.os.SystemClock.uptimeMillis()): Boolean {
+        if (gadgetApps.isRunning) {
+            sideButtonAppControl = true
+            gadgetApps.onButton(
+                dev.cameronpak.muser1.gadgetapps.Gadget.BUTTON_PRIMARY,
+                dev.cameronpak.muser1.gadgetapps.Gadget.BTN_DOWN,
+            )
+            val delayMs = (pressedAt + 2_000 - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0)
+            window.decorView.postDelayed(sideButtonAppExit, delayMs)
+            return true
+        }
         if (deskClock?.isShowing == true) { closeDeskClock(); return false }
         if (clockDialog?.isShowing == true) return false
         if (hasPlayback) { stopContinuous(false); stopReplySpeech() }
@@ -2102,7 +2558,18 @@ class MainActivity : MuseActivity() {
         return false
     }
 
-    internal fun finishSideButtonRecording(send: Boolean) { finishRecording(send) }
+    internal fun finishSideButtonRecording(send: Boolean) {
+        if (sideButtonAppControl) {
+            sideButtonAppControl = false
+            window.decorView.removeCallbacks(sideButtonAppExit)
+            if (gadgetApps.isRunning) gadgetApps.onButton(
+                dev.cameronpak.muser1.gadgetapps.Gadget.BUTTON_PRIMARY,
+                dev.cameronpak.muser1.gadgetapps.Gadget.BTN_UP,
+            )
+            return
+        }
+        finishRecording(send)
+    }
 
     internal fun adjustMediaVolume(steps: Int) {
         val audio = getSystemService(AudioManager::class.java)
@@ -2151,7 +2618,7 @@ class MainActivity : MuseActivity() {
             try {
                 val eleven = store.elevenLabs()
                 if (eleven != null) {
-                    updateStatus(UiText.text(this@MainActivity, "${tr(activeLanguageMode.input.label)} 음성 인식 중", "${tr(activeLanguageMode.input.label)} 音声認識中", "Transcribing ${tr(activeLanguageMode.input.label)}"))
+                    updateStatus(UiText.text(this@MainActivity, "${tr(activeLanguageMode.input.label)} ìŒì„± ì¸ì‹ ì¤‘", "${tr(activeLanguageMode.input.label)} éŸ³å£°èªè­˜ä¸­", "Transcribing ${tr(activeLanguageMode.input.label)}"))
                     val text = ElevenLabsClient(eleven).transcribe(wav, activeLanguageMode.input.code)
                     ensureActive()
                     if (connection !== current || turn != thisTurn) return@launch
@@ -2171,8 +2638,8 @@ class MainActivity : MuseActivity() {
                     stopContinuous(false)
                     sending = false; replySpeechStopped = true; speech.stop(); transcriptPending = false; turnTimeout?.cancel()
                     releaseScreenAwake()
-                    updateStatus(if (error is ElevenLabsFailure) "음성 인식 실패 (HTTP ${error.status})" else "인식·전송 실패")
-                    screen.showNotice("연결 상태와 ElevenLabs API 권한·잔여 사용량을 확인한 뒤 다시 말해 주세요.")
+                    updateStatus(if (error is ElevenLabsFailure) "ìŒì„± ì¸ì‹ ì‹¤íŒ¨ (HTTP ${error.status})" else "ì¸ì‹Â·ì „ì†¡ ì‹¤íŒ¨")
+                    screen.showNotice("ì—°ê²° ìƒíƒœì™€ ElevenLabs API ê¶Œí•œÂ·ìž”ì—¬ ì‚¬ìš©ëŸ‰ì„ í™•ì¸í•œ ë’¤ ë‹¤ì‹œ ë§í•´ ì£¼ì„¸ìš”.")
                 }
             }
         }
@@ -2182,23 +2649,23 @@ class MainActivity : MuseActivity() {
 
     private fun showComposer(preset: String? = null, plainConversation: Boolean = false, photo: PhotoQuestion.Request? = null) {
         if (recording || sending || !historyLoaded || composer != null) {
-            screen.showNotice(UiText.text(this, "현재 작업이 끝난 뒤 입력해 주세요.", "処理が終わってから入力してください。", "Wait for the current turn to finish.")); return
+            screen.showNotice(UiText.text(this, "í˜„ìž¬ ìž‘ì—…ì´ ëë‚œ ë’¤ ìž…ë ¥í•´ ì£¼ì„¸ìš”.", "å‡¦ç†ãŒçµ‚ã‚ã£ã¦ã‹ã‚‰å…¥åŠ›ã—ã¦ãã ã•ã„ã€‚", "Wait for the current turn to finish.")); return
         }
         stopContinuous(); speech.stop()
         val input = android.widget.EditText(this).apply {
             setText(preset ?: typedDraft); setSelection(text.length)
-            hint = UiText.text(this@MainActivity, "Muse에게 물어보세요", "Museに質問してください", "Ask Muse")
+            hint = UiText.text(this@MainActivity, "Museì—ê²Œ ë¬¼ì–´ë³´ì„¸ìš”", "Museã«è³ªå•ã—ã¦ãã ã•ã„", "Ask Muse")
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             filters = arrayOf(android.text.InputFilter.LengthFilter(if(photo == null) 4000 else 1000))
             minLines = 2; maxLines = 4; textSize = 16f
         }
         val dialog = MuseAlertDialogBuilder(this)
-            .setTitle(if (photo == null) UiText.text(this, "글로 대화", "文字で会話", "Type a message") else UiText.text(this, "사진에 이어 질문", "写真に続けて質問", "Follow up on photo"))
-            .setMessage(if (photo != null) UiText.text(this, "같은 사진을 질문과 함께 Muse에 다시 보냅니다.", "同じ写真を質問と一緒にMuseへ再送します。", "The same photo will be sent to Muse again with your question.") else null)
+            .setTitle(if (photo == null) UiText.text(this, "ê¸€ë¡œ ëŒ€í™”", "æ–‡å­—ã§ä¼šè©±", "Type a message") else UiText.text(this, "ì‚¬ì§„ì— ì´ì–´ ì§ˆë¬¸", "å†™çœŸã«ç¶šã‘ã¦è³ªå•", "Follow up on photo"))
+            .setMessage(if (photo != null) UiText.text(this, "ê°™ì€ ì‚¬ì§„ì„ ì§ˆë¬¸ê³¼ í•¨ê»˜ Museì— ë‹¤ì‹œ ë³´ëƒ…ë‹ˆë‹¤.", "åŒã˜å†™çœŸã‚’è³ªå•ã¨ä¸€ç·’ã«Museã¸å†é€ã—ã¾ã™ã€‚", "The same photo will be sent to Muse again with your question.") else null)
             .setView(input)
-            .setNeutralButton(UiText.text(this, "입력 언어", "入力言語", "Language"), null)
-            .setNegativeButton(UiText.text(this, "닫기", "閉じる", "Close"), null)
-            .setPositiveButton(UiText.text(this, "보내기", "送信", "Send"), null).create()
+            .setNeutralButton(UiText.text(this, "ìž…ë ¥ ì–¸ì–´", "å…¥åŠ›è¨€èªž", "Language"), null)
+            .setNegativeButton(UiText.text(this, "ë‹«ê¸°", "é–‰ã˜ã‚‹", "Close"), null)
+            .setPositiveButton(UiText.text(this, "ë³´ë‚´ê¸°", "é€ä¿¡", "Send"), null).create()
         composer = dialog
         dialog.setOnDismissListener { typedDraft = input.text.toString(); composer = null }
         dialog.setOnShowListener {
@@ -2208,9 +2675,9 @@ class MainActivity : MuseActivity() {
             }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val message = input.text.toString().trim()
-                if (message.isBlank()) { input.error = UiText.text(this, "내용을 입력해 주세요", "内容を入力してください", "Enter a message"); return@setOnClickListener }
+                if (message.isBlank()) { input.error = UiText.text(this, "ë‚´ìš©ì„ ìž…ë ¥í•´ ì£¼ì„¸ìš”", "å†…å®¹ã‚’å…¥åŠ›ã—ã¦ãã ã•ã„", "Enter a message"); return@setOnClickListener }
                 if (((!connected || connection == null) && LocalClockCommand.parse(message,languageMode.interpreting)==null && ReminderCommand.parse(message,languageMode.interpreting)==null) || sending || recording) {
-                    input.error = UiText.text(this, "Muse 연결 후 다시 보내 주세요", "Muse接続後に再度送信してください", "Connect to Muse before sending"); return@setOnClickListener
+                    input.error = UiText.text(this, "Muse ì—°ê²° í›„ ë‹¤ì‹œ ë³´ë‚´ ì£¼ì„¸ìš”", "MuseæŽ¥ç¶šå¾Œã«å†åº¦é€ä¿¡ã—ã¦ãã ã•ã„", "Connect to Muse before sending"); return@setOnClickListener
                 }
                 if (photo == null) sendTypedMessage(message, plainConversation)
                 else { PhotoQuestion.pending = photo.copy(question = message.take(1000)); sendPendingPhoto() }
@@ -2231,12 +2698,13 @@ class MainActivity : MuseActivity() {
         briefingReplyBuffer.clear()
         sending = false
         turnTimeout?.cancel()
+        connection?.finishTurn()
         screen.setBriefing(latestBriefing, loading = false, error = error)
     }
 
     private fun requestBriefing(
         prompt: String = BriefingPrompts.refresh(),
-        statusLabel: String = "ASKING MUSE FOR TODAY'S BRIEFING…",
+        statusLabel: String = "ASKING MUSE FOR TODAY'S BRIEFINGâ€¦",
     ) {
         if (briefingRequestActive || recording) return
         if (sending) {
@@ -2286,7 +2754,7 @@ class MainActivity : MuseActivity() {
         activeTurn = ConversationTurn(translationTarget = if (activeLanguageMode.interpreting) activeLanguageMode.target.label else null).also { it.user = message; history.add(it) }
         sending = true; transcriptPending = false; lastOwnSendAt = android.os.SystemClock.elapsedRealtime()
         historyStore.save(history); screen.jumpToLatest(); renderConversation()
-        updateStatus(UiText.text(this, "Muse에 전송 중", "Museに送信中", "Sending to Muse"))
+        updateStatus(UiText.text(this, "Museì— ì „ì†¡ ì¤‘", "Museã«é€ä¿¡ä¸­", "Sending to Muse"))
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         startReplyWaiting()
         val payload = if(funModes.mode=="practice" && !plainConversation) practicePayload(message) else activeLanguageMode.message(message)
@@ -2298,7 +2766,7 @@ class MainActivity : MuseActivity() {
                     sending = false; replySpeechStopped = true; speech.stop(); turnTimeout?.cancel()
                     releaseScreenAwake()
                     updateStatus("SEND FAILED")
-                    screen.showNotice(UiText.text(this@MainActivity, "전송을 확인하지 못했습니다. 자동 재전송하지 않습니다.", "送信を確認できませんでした。自動再送はしません。", "Delivery could not be confirmed. No automatic retry."))
+                    screen.showNotice(UiText.text(this@MainActivity, "ì „ì†¡ì„ í™•ì¸í•˜ì§€ ëª»í–ˆìŠµë‹ˆë‹¤. ìžë™ ìž¬ì „ì†¡í•˜ì§€ ì•ŠìŠµë‹ˆë‹¤.", "é€ä¿¡ã‚’ç¢ºèªã§ãã¾ã›ã‚“ã§ã—ãŸã€‚è‡ªå‹•å†é€ã¯ã—ã¾ã›ã‚“ã€‚", "Delivery could not be confirmed. No automatic retry."))
                 }
             }
         }
@@ -2319,10 +2787,10 @@ class MainActivity : MuseActivity() {
         resetReplyStream()
         // Local addition: keep the photo so the conversation can show it as an instant-photo card, as the Charm does.
         val snapshot = if (simpleMode) runCatching { java.io.File(mediaDir, "photo-" + System.currentTimeMillis() + ".img").also { it.writeBytes(request.jpeg) }.name }.getOrNull() else null
-        activeTurn = ConversationTurn().also { it.user = (if (snapshot != null) "[[r1_photo:$snapshot]] " else UiText.text(this, "[사진] ", "[写真] ", "[Photo] ")) + request.question; history.add(it) }
+        activeTurn = ConversationTurn().also { it.user = (if (snapshot != null) "[[r1_photo:$snapshot]] " else UiText.text(this, "[ì‚¬ì§„] ", "[å†™çœŸ] ", "[Photo] ")) + request.question; history.add(it) }
         sending = true; transcriptPending = false; lastOwnSendAt = android.os.SystemClock.elapsedRealtime()
         historyStore.save(history); screen.jumpToLatest(); renderConversation()
-        updateStatus(UiText.text(this, "사진을 Muse에 전송 중", "写真をMuseに送信中", "Sending photo to Muse"))
+        updateStatus(UiText.text(this, "ì‚¬ì§„ì„ Museì— ì „ì†¡ ì¤‘", "å†™çœŸã‚’Museã«é€ä¿¡ä¸­", "Sending photo to Muse"))
         startReplyWaiting()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         sendJob = scope.launch {
@@ -2333,7 +2801,7 @@ class MainActivity : MuseActivity() {
                     sending = false; replySpeechStopped = true; speech.stop(); turnTimeout?.cancel()
                     releaseScreenAwake()
                     updateStatus("PHOTO SEND FAILED")
-                    screen.showNotice(UiText.text(this@MainActivity, "사진 전송을 확인하지 못했습니다. 자동으로 재전송하지 않습니다.", "写真の送信を確認できませんでした。自動再送はしません。", "Photo delivery could not be confirmed. It will not be resent automatically."))
+                    screen.showNotice(UiText.text(this@MainActivity, "ì‚¬ì§„ ì „ì†¡ì„ í™•ì¸í•˜ì§€ ëª»í–ˆìŠµë‹ˆë‹¤. ìžë™ìœ¼ë¡œ ìž¬ì „ì†¡í•˜ì§€ ì•ŠìŠµë‹ˆë‹¤.", "å†™çœŸã®é€ä¿¡ã‚’ç¢ºèªã§ãã¾ã›ã‚“ã§ã—ãŸã€‚è‡ªå‹•å†é€ã¯ã—ã¾ã›ã‚“ã€‚", "Photo delivery could not be confirmed. It will not be resent automatically."))
                 }
             }
         }
@@ -2386,6 +2854,12 @@ class MainActivity : MuseActivity() {
         if (!hasWindowFocus() || clockDialog != null || composer?.isShowing == true ||
             quickDialog?.isShowing == true || controls?.isShowing == true) return false
         if (event.keyCode !in intArrayOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) return false
+        if (gadgetApps.isRunning) {
+            if (event.action == KeyEvent.ACTION_DOWN) gadgetApps.onKnob(
+                if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) 1 else -1,
+            )
+            return true
+        }
         return screen.scrollConversation(if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1,
             event.action == KeyEvent.ACTION_DOWN)
     }
@@ -2394,6 +2868,10 @@ class MainActivity : MuseActivity() {
         if (event.action == android.view.MotionEvent.ACTION_SCROLL && hasWindowFocus() && clockDialog == null) {
             val delta = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL).let {
                 if (it != 0f) it else event.getAxisValue(android.view.MotionEvent.AXIS_SCROLL)
+            }
+            if (delta != 0f && gadgetApps.isRunning) {
+                gadgetApps.onKnob(if (delta > 0) 1 else -1)
+                return true
             }
             if (delta != 0f && screen.scrollConversation(if (delta > 0) -1 else 1, true)) return true
         }
@@ -2421,6 +2899,7 @@ class MainActivity : MuseActivity() {
         continuous = false; resumeListening?.cancel(); sendJob?.cancel()
         if (recording) finishRecording(false)
         connected = false; sending = false; museBusy = false; replySpeechStopped=true; speech.stop(); turnTimeout?.cancel(); transcriptFetch?.cancel()
+        lastOwnSendAt = 0L; lastForeignUserAt = 0L; lastForeignUserSeq = 0L; lastOwnUserSeq = 0L
         transcriptPending = false
         endBriefingRequest("Connection lost. Tap refresh to try again.")
         if (hasConversation && !recording) renderConversation()
@@ -2428,12 +2907,13 @@ class MainActivity : MuseActivity() {
     }
     /** A turn timed out. While the screen rests with the link kept alive, stay connected: a late answer or a Muse wake-up must still arrive. */
     private fun timeoutTurn() {
-        if (asleepLink) { sending = false; replySpeechStopped = true; speech.stop(); transcriptPending = false; releaseScreenAwake() }
+        if (asleepLink) { sending = false; replySpeechStopped = true; speech.stop(); transcriptPending = false; connection?.finishTurn(); releaseScreenAwake() }
         else disconnect()
         endBriefingRequest("Briefing timed out. Tap refresh to try again.")
         updateStatus("REPLY TIMED OUT")
     }
     override fun onPause() {
+        if (gadgetApps.isRunning) gadgetApps.onScreenChanged(false)
         speech.cancelWarmup()
         reconnectJob?.cancel();reconnectJob=null
         if(networkWatching) {

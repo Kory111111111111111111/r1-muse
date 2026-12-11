@@ -8,6 +8,8 @@ internal class ReplyTracker(
     private val onUserTranscript: (String) -> Unit = {},
     private val onReply: (String, String, Boolean) -> Unit,
 ) {
+    /** Local addition: this gadget's node ID, used to verify `chat_context.device_id` ownership. */
+    var ourDeviceId: String = ""
     /**
      * Local addition: a finished Muse message that is not a reply to this gadget's own turn:
      * something Muse sent on its own, or its answer to a message typed on the phone or the web.
@@ -15,13 +17,21 @@ internal class ReplyTracker(
      * the caller uses it to speak only about turns this device opened.
      */
     var onOutside: (id: String, text: String, parent: String, messageSeq: Long) -> Unit = { _, _, _, _ -> }
+    /** Local addition: structured ownership metadata for outside messages when the caller uses [OutsideRouting]. */
+    var onOutsideCandidate: ((id: String, text: String, candidate: OutsideRouting.Candidate) -> Unit)? = null
     /** Local addition: every user question visible on this account's stream, with its message id and chat
      *  sequence. The caller compares against its own acknowledged ids to notice questions asked on another
      *  surface, and matches the chat sequence to tell that conversation's answer from proactive news. */
     var onUserMessage: (id: String, seq: Long) -> Unit = { _, _ -> }
+    /** Local addition: user question with protocol-resolved ownership (`own` is true only for this gadget). */
+    var onUserMessageClassified: ((id: String, seq: Long, own: Boolean) -> Unit)? = null
     var log: (String) -> Unit = {}
     /** True when the id belongs to a message this gadget sent or a reply to it. */
-    fun isOwn(id: String): Boolean = id in userIds || id in messageIds
+    fun isOwn(id: String): Boolean = id in userIds || id in messageIds || id in ownUserIds || id in ownMessageIds
+    /** Local addition: seed acknowledged R1 user message IDs across reconnects. */
+    fun seedOwnUserIds(ids: Collection<String>) {
+        ids.filter { it.isNotBlank() }.forEach { remember(ownUserIds, it) }
+    }
     /** Local addition: pictures Muse puts in the chat (a `delta.presentation` of kind `image_options`): file paths on the Muse's machine. */
     var onImages: (id: String, paths: List<String>) -> Unit = { _, _ -> }
     private val imagesSeen = mutableSetOf<String>()
@@ -100,21 +110,176 @@ internal class ReplyTracker(
             if (text.isNotBlank()) onExtra("card", JSONObject().put("id", id + suffix).put("text", text).also { if (rich != null) it.put("hotels", rich) })
         }
     }
-    private val outsideSeen = mutableSetOf<String>()
+    private val outsideSeen = LinkedHashSet<String>()
+    private val ownUserIds = LinkedHashSet<String>()
+    private val foreignUserIds = LinkedHashSet<String>()
+    private val ownMessageIds = LinkedHashSet<String>()
+    private val foreignMessageIds = LinkedHashSet<String>()
+    private val ownExecIds = LinkedHashSet<String>()
+    private val foreignExecIds = LinkedHashSet<String>()
+    private val messageKinds = LinkedHashMap<String, String>()
+    private val messageExecs = LinkedHashMap<String, String>()
+    private val messageProParents = LinkedHashMap<String, String>()
+    private var lastAcceptedOrigin = OutsideRouting.DeviceOrigin.UNKNOWN
+    private var foreignTurnPending = false
+
+    private fun remember(set: LinkedHashSet<String>, value: String, limit: Int = 256) {
+        if (value.isBlank()) return
+        set.remove(value)
+        set.add(value)
+        while (set.size > limit) {
+            val it = set.iterator()
+            it.next()
+            it.remove()
+        }
+    }
+
+    private fun rememberMap(map: LinkedHashMap<String, String>, key: String, value: String, limit: Int = 256) {
+        if (key.isBlank() || value.isBlank()) return
+        map.remove(key)
+        map[key] = value
+        while (map.size > limit) {
+            val it = map.iterator()
+            it.next()
+            it.remove()
+        }
+    }
+
+    private fun payloadDeviceId(json: JSONObject, payload: JSONObject): String =
+        listOf(
+            payload.optJSONObject("chat_context")?.optString("device_id"),
+            payload.optJSONObject("metadata")?.optString("client_device_id"),
+            payload.optJSONObject("metadata")?.optString("device_id"),
+            payload.optString("device_id"),
+            json.optString("device_id"),
+        ).firstOrNull { !it.isNullOrBlank() && it != "null" }.orEmpty()
+
+    private fun deviceOrigin(json: JSONObject, payload: JSONObject): OutsideRouting.DeviceOrigin {
+        val dev = payloadDeviceId(json, payload)
+        if (dev.isBlank()) return OutsideRouting.DeviceOrigin.UNKNOWN
+        if (ourDeviceId.isNotBlank() && dev == ourDeviceId) return OutsideRouting.DeviceOrigin.OURS
+        return OutsideRouting.DeviceOrigin.FOREIGN
+    }
+
+    private fun parentId(payload: JSONObject): String =
+        payload.optString("reply_to_message_id").ifBlank { payload.optString("parent_message_id") }
+
+    private fun proactiveParentId(payload: JSONObject, id: String = ""): String =
+        payload.optJSONObject("metadata")?.optString("proactive_reply_to_message_id").orEmpty()
+            .ifBlank { payload.optString("proactive_reply_to_message_id") }
+            .let { if (it == "null") "" else it }
+            .ifBlank { messageProParents[id].orEmpty() }
+
+    private fun execId(payload: JSONObject, id: String = ""): String =
+        payload.optJSONObject("metadata")?.optString("root_message_execution_id").orEmpty()
+            .let { if (it == "null") "" else it }
+            .ifBlank { messageExecs[id].orEmpty() }
+
+    private fun messageKind(payload: JSONObject, id: String = ""): String =
+        payload.optJSONObject("metadata")?.optString("message_kind").orEmpty()
+            .ifBlank { payload.optString("message_kind") }
+            .let { if (it == "null") "" else it }
+            .ifBlank { messageKinds[id].orEmpty() }
+
+    private fun captureMetadata(json: JSONObject, payload: JSONObject) {
+        val id = payload.optString("message_id").ifBlank { json.optString("message_id") }.ifBlank { payload.optString("id") }
+        if (id.isBlank()) return
+        val meta = payload.optJSONObject("metadata") ?: return
+        meta.optString("message_kind").takeIf { it.isNotBlank() && it != "null" }?.let { rememberMap(messageKinds, id, it) }
+        meta.optString("root_message_execution_id").takeIf { it.isNotBlank() && it != "null" }?.let { rememberMap(messageExecs, id, it) }
+        meta.optString("proactive_reply_to_message_id").takeIf { it.isNotBlank() && it != "null" }?.let { rememberMap(messageProParents, id, it) }
+    }
+
+    private fun chatSeq(json: JSONObject, payload: JSONObject): Long =
+        payload.optLong("chat_event_seq", 0L).takeIf { it > 0L }
+            ?: payload.optLong("message_seq", 0L).takeIf { it > 0L }
+            ?: json.optLong("seq", 0L)
+
+    private fun isKnownOwnId(id: String): Boolean =
+        id.isNotBlank() && (id in userIds || id in messageIds || id in ownUserIds || id in ownMessageIds)
+
+    private fun isKnownForeignId(id: String): Boolean =
+        id.isNotBlank() && (id in foreignUserIds || id in foreignMessageIds)
+
+    private fun notifyUserMessage(id: String, seq: Long, own: Boolean) {
+        onUserMessage(id, seq)
+        onUserMessageClassified?.invoke(id, seq, own)
+    }
+
     private fun outside(json: JSONObject) {
         val event = json.optString("event")
         val payload = json.optJSONObject("payload") ?: return
         if (!(event == "delta.message_done" || (event == "message.assistant" && payload.opt("display_text_ready") != false))) return
         val id = payload.optString("message_id").ifBlank { json.optString("message_id") }.ifBlank { payload.optString("id") }
-        if (id.isBlank() || id in finished || id in messageIds || !outsideSeen.add(id)) return
-        if (outsideSeen.size > 200) outsideSeen.clear()
+        if (id.isBlank() || id in finished || id in messageIds || id in outsideSeen) return
+
+        val parent = parentId(payload)
+        val proactiveParent = proactiveParentId(payload, id)
+        val exec = execId(payload, id)
+        val kind = messageKind(payload, id)
+        val scheduled = kind == "scheduled_delivery"
+        val origin = deviceOrigin(json, payload)
+        val isThread = payload.optBoolean("is_thread", false)
+        val messageSeq = chatSeq(json, payload)
+        val hasProvenance = origin != OutsideRouting.DeviceOrigin.UNKNOWN ||
+            parent.isNotBlank() || proactiveParent.isNotBlank() || exec.isNotBlank() || scheduled || isThread
+
+        // A live delta.message_done without chat_context/metadata often precedes the stored
+        // message.assistant that carries device_id and proactive_reply_to_message_id. Do not
+        // consume `id` in outsideSeen yet so message.assistant can still supply provenance.
+        if (event == "delta.message_done" && ourDeviceId.isNotBlank() && !hasProvenance) {
+            return
+        }
+
+        remember(outsideSeen, id, limit = 200)
+        val candidate = OutsideRouting.Candidate(
+            parent = parent,
+            proactiveParent = proactiveParent,
+            messageSeq = messageSeq,
+            deviceOrigin = origin,
+            isThread = isThread,
+            scheduledDelivery = scheduled,
+            ownTurn = isKnownOwnId(parent),
+            ownProactiveParent = proactiveParent.isNotBlank() && proactiveParent in ownUserIds,
+            ownExec = exec.isNotBlank() && exec in ownExecIds,
+            foreignExec = exec.isNotBlank() && exec in foreignExecIds,
+            requirePositiveOwnership = ourDeviceId.isNotBlank(),
+        )
+
+        val explicitlyForeign = id in foreignMessageIds ||
+            origin == OutsideRouting.DeviceOrigin.FOREIGN ||
+            candidate.foreignExec ||
+            scheduled ||
+            (proactiveParent.isNotBlank() && !candidate.ownProactiveParent) ||
+            (parent.isNotBlank() && !candidate.ownTurn) ||
+            (isThread && origin != OutsideRouting.DeviceOrigin.OURS && !candidate.ownTurn)
+        val positiveOwn = origin == OutsideRouting.DeviceOrigin.OURS ||
+            candidate.ownTurn ||
+            candidate.ownProactiveParent ||
+            candidate.ownExec
+
+        if (explicitlyForeign) {
+            remember(foreignMessageIds, id)
+            foreignTurnPending = false
+            lastAcceptedOrigin = OutsideRouting.DeviceOrigin.FOREIGN
+        } else if (positiveOwn) {
+            remember(ownMessageIds, id)
+            if (exec.isNotBlank()) remember(ownExecIds, exec)
+            lastAcceptedOrigin = OutsideRouting.DeviceOrigin.OURS
+        }
+
+        val allowExtras = !explicitlyForeign && (positiveOwn || ourDeviceId.isBlank())
         val text = replyText(payload)
-        options(payload, id)
-        val parent = payload.optString("reply_to_message_id").ifBlank { payload.optString("parent_message_id") }
+        if (allowExtras) {
+            cards(payload)
+            options(payload, id)
+        }
         // Field names only, to learn what Muse sends; never the content.
-        log("outside message: event=$event unprompted=${parent.isBlank()} chars=${text.length} keys=" + payload.keys().asSequence().toList())
-        val messageSeq = payload.optLong("message_seq", 0L)
-        if (text.isNotBlank()) onOutside(id, text, parent, messageSeq)
+        log("outside message: event=$event origin=$origin unprompted=${parent.isBlank()} proParent=${proactiveParent.isNotBlank()} chars=${text.length} keys=" + payload.keys().asSequence().toList())
+        if (text.isNotBlank()) {
+            onOutsideCandidate?.invoke(id, text, candidate)
+            onOutside(id, text, parent, messageSeq)
+        }
     }
     private var active = false
     private var acked = false
@@ -129,14 +294,20 @@ internal class ReplyTracker(
     private val pending = mutableListOf<JSONObject>()
     private var userText: String? = null
 
-    fun begin() { active = true; acked = false; userMessageId = null; userText = null; userIds.clear(); messageIds.clear(); finished.clear(); lengths.clear(); pending.clear() }
-    fun cancel() { active = false; pending.clear() }
+    fun begin() { active = true; acked = false; foreignTurnPending = false; userMessageId = null; userText = null; userIds.clear(); messageIds.clear(); finished.clear(); lengths.clear(); pending.clear() }
+    /** Ends the active turn window once the reply completes, keeping cross-turn ownership memory intact. */
+    fun finishTurn() { active = false; foreignTurnPending = false; pending.clear() }
+    fun cancel() { finishTurn() }
     fun ack(text: String) {
         val json = JSONObject(text)
         val payload = json.optJSONObject("result") ?: json
         userMessageId = payload.optString("message_id").takeIf { it.isNotBlank() }
-        listOf("message_id", "reply_to_message_id").map { payload.optString(it) }.filter { it.isNotBlank() }.forEach(userIds::add)
-        if (userIds.isEmpty()) throw ProtocolException("missing turn acknowledgement")
+        userMessageId?.let {
+            userIds.add(it)
+            remember(ownUserIds, it)
+        }
+        val hasFallbackParent = payload.optString("reply_to_message_id").isNotBlank()
+        if (userIds.isEmpty() && !hasFallbackParent) throw ProtocolException("missing turn acknowledgement")
         acked = true
         pending.toList().forEach(::deliver); pending.clear()
     }
@@ -158,16 +329,31 @@ internal class ReplyTracker(
             val doing = clean(p.optString("activity_detail")).ifBlank { clean(p.optString("activity_text")) }
             onExtra("status", JSONObject().put("text", if (p.optString("activity_code") == "working") doing else ""))
         }
-        if (json.optString("event") == "message.assistant" || json.optString("event") == "delta.message_done") json.optJSONObject("payload")?.let { cards(it) }
         // Local diagnostic: the shape of each event (names, lengths, id tails), never its content.
         json.optJSONObject("payload").let { p ->
-            log("ev " + json.optString("event") + " seq=$seq id=" + (p?.optString("message_id")?.ifBlank { p.optString("id") }?.takeLast(6) ?: "") +
-                " parent=" + (p?.optString("reply_to_message_id")?.ifBlank { p.optString("parent_message_id") }?.takeLast(6) ?: "") +
+            if (p != null) captureMetadata(json, p)
+            val originTag = if (p != null) deviceOrigin(json, p).name else "UNKNOWN"
+            val msgKind = p?.optJSONObject("metadata")?.optString("message_kind")?.takeIf { it.isNotBlank() }
+            log("ev " + json.optString("event") + " seq=$seq origin=$originTag id=" + (p?.optString("message_id")?.ifBlank { p.optString("id") }?.takeLast(6) ?: "") +
+                " parent=" + (p?.let(::parentId)?.takeLast(6) ?: "") +
                 " text=" + (p?.optString("text")?.length ?: 0) + " keys=" + (p?.keys()?.asSequence()?.toList() ?: emptyList<String>()) +
-                " flags=" + listOf("display_text_ready", "status", "state", "phase", "is_final", "final", "done", "kind", "type", "stop_reason", "activity_code", "active_subagent_count", "task_id", "message_seq", "transcript_surface", "role", "visibility").mapNotNull { k -> p?.opt(k)?.takeIf { it !is JSONObject && it !is org.json.JSONArray }?.let { "$k=" + it.toString().take(40) } })
+                " flags=" + (listOf("display_text_ready", "status", "state", "phase", "is_final", "final", "done", "kind", "type", "stop_reason", "activity_code", "active_subagent_count", "task_id", "chat_event_seq", "message_seq", "is_thread", "transcript_surface", "role", "visibility").mapNotNull { k -> p?.opt(k)?.takeIf { it !is JSONObject && it !is org.json.JSONArray }?.let { "$k=" + it.toString().take(40) } } + listOfNotNull(msgKind?.let { "message_kind=$it" })))
         }
         if (json.optString("event") == "delta.presentation") {
             val p = json.optJSONObject("payload") ?: return
+            val origin = deviceOrigin(json, p)
+            val parent = parentId(p)
+            val hostId = p.optString("host_message_id")
+            val exec = execId(p)
+            val isForeignPresentation = origin == OutsideRouting.DeviceOrigin.FOREIGN ||
+                isKnownForeignId(parent) ||
+                isKnownForeignId(hostId) ||
+                (exec.isNotBlank() && exec in foreignExecIds) ||
+                (ourDeviceId.isNotBlank() && origin == OutsideRouting.DeviceOrigin.UNKNOWN &&
+                    !isKnownOwnId(parent) && !isKnownOwnId(hostId) &&
+                    !(exec.isNotBlank() && exec in ownExecIds) &&
+                    lastAcceptedOrigin != OutsideRouting.DeviceOrigin.OURS)
+            if (isForeignPresentation) return
             // kind image_options: data.images[].path; kind image: image_path (or data.path).
             val data = node(p.opt("data")); val list = data?.optJSONArray("images")
             val id = p.optString("id").ifBlank { p.optString("message_id") }
@@ -184,12 +370,37 @@ internal class ReplyTracker(
             if (id.isNotBlank() && paths.isNotEmpty() && imagesSeen.add(id)) onImages(id, paths)
             return
         }
-        // Local addition: user questions are surfaced on every path (the stream is inactive between turns,
-        // and events arriving then route to outside(), which ignores message.user) so the caller can tell
-        // when a conversation was started on another surface.
+        // Local addition: user questions are classified by device_id and/or acked ID. When an active
+        // turn has not yet received its HTTP ack, non-foreign user messages wait in `pending` so
+        // deliver() resolves them after ack() sets `userMessageId`.
         if (json.optString("event") == "message.user") json.optJSONObject("payload")?.let { p ->
             val id = p.optString("message_id").ifBlank { p.optString("id") }
-            if (id.isNotBlank()) onUserMessage(id, seq)
+            if (id.isNotBlank()) {
+                val origin = deviceOrigin(json, p)
+                val exec = execId(p)
+                val msgSeq = chatSeq(json, p)
+                if (origin == OutsideRouting.DeviceOrigin.FOREIGN) {
+                    remember(foreignUserIds, id)
+                    if (exec.isNotBlank()) remember(foreignExecIds, exec)
+                    if (active) foreignTurnPending = true
+                    lastAcceptedOrigin = OutsideRouting.DeviceOrigin.FOREIGN
+                    notifyUserMessage(id, msgSeq, own = false)
+                    return
+                }
+                if (!active) {
+                    val own = origin == OutsideRouting.DeviceOrigin.OURS || isKnownOwnId(id)
+                    if (own) {
+                        remember(ownUserIds, id)
+                        if (exec.isNotBlank()) remember(ownExecIds, exec)
+                        lastAcceptedOrigin = OutsideRouting.DeviceOrigin.OURS
+                    } else {
+                        remember(foreignUserIds, id)
+                        if (exec.isNotBlank()) remember(foreignExecIds, exec)
+                        lastAcceptedOrigin = OutsideRouting.DeviceOrigin.FOREIGN
+                    }
+                    notifyUserMessage(id, msgSeq, own)
+                }
+            }
         }
         if (!active) { outside(json); return }
         if (!acked) {
@@ -202,16 +413,59 @@ internal class ReplyTracker(
         if (event !in setOf("message.user", "delta.message_start", "delta.text_append", "delta.message_done", "message.assistant")) return
         val payload = json.optJSONObject("payload") ?: return
         val id = payload.optString("message_id").ifBlank { json.optString("message_id") }.ifBlank { payload.optString("id") }
+        val origin = deviceOrigin(json, payload)
+        val exec = execId(payload)
         if (event == "message.user") {
-            if (id == userMessageId) transcriptionText(payload)?.let { text ->
-                if (text != userText) { userText = text; onUserTranscript(text) }
+            if (id.isBlank()) return
+            val msgSeq = chatSeq(json, payload)
+            val own = id in userIds || origin == OutsideRouting.DeviceOrigin.OURS ||
+                (origin == OutsideRouting.DeviceOrigin.UNKNOWN && id in ownUserIds)
+            if (own) {
+                remember(ownUserIds, id)
+                if (exec.isNotBlank()) remember(ownExecIds, exec)
+                lastAcceptedOrigin = OutsideRouting.DeviceOrigin.OURS
+                notifyUserMessage(id, msgSeq, own = true)
+                if (id == userMessageId) transcriptionText(payload)?.let { text ->
+                    if (text != userText) { userText = text; onUserTranscript(text) }
+                }
+            } else {
+                remember(foreignUserIds, id)
+                if (exec.isNotBlank()) remember(foreignExecIds, exec)
+                foreignTurnPending = true
+                lastAcceptedOrigin = OutsideRouting.DeviceOrigin.FOREIGN
+                notifyUserMessage(id, msgSeq, own = false)
             }
             return
         }
-        val parent = payload.optString("reply_to_message_id").ifBlank { payload.optString("parent_message_id") }
+        val parent = parentId(payload)
+        val proactiveParent = proactiveParentId(payload, id)
+        val execFromId = execId(payload, id)
+        val scheduled = messageKind(payload, id) == "scheduled_delivery"
+        val isThread = payload.optBoolean("is_thread", false)
         if (id.isBlank() || id in finished) return
+        val inCurrentTurn = parent in userIds || parent in messageIds
+        val hasPositiveOwn = origin == OutsideRouting.DeviceOrigin.OURS ||
+            (parent.isNotBlank() && inCurrentTurn) ||
+            (proactiveParent.isNotBlank() && proactiveParent in ownUserIds) ||
+            (execFromId.isNotBlank() && execFromId in ownExecIds)
+        val isExplicitForeign = id in foreignMessageIds ||
+            origin == OutsideRouting.DeviceOrigin.FOREIGN ||
+            scheduled ||
+            (parent.isNotBlank() && !inCurrentTurn) ||
+            (proactiveParent.isNotBlank() && proactiveParent !in ownUserIds) ||
+            (execFromId.isNotBlank() && execFromId in foreignExecIds) ||
+            (isThread && origin != OutsideRouting.DeviceOrigin.OURS && !inCurrentTurn)
+        if (isExplicitForeign) {
+            if (parent.isBlank() || !isKnownOwnId(parent)) remember(foreignMessageIds, id)
+            messageIds.remove(id)
+            outside(json)
+            return
+        }
+        if (foreignTurnPending && !hasPositiveOwn) {
+            outside(json)
+            return
+        }
         if (id !in messageIds) {
-            if (parent.isNotBlank() && parent !in userIds && parent !in messageIds) { outside(json); return }
             if (messageIds.size >= 16) throw ProtocolException("too many reply messages")
             messageIds.add(id)
         }
@@ -222,9 +476,13 @@ internal class ReplyTracker(
         }
         if (event == "delta.message_done" || (event == "message.assistant" && payload.opt("display_text_ready") != false)) {
             val text = replyText(payload)
-            options(payload, id)
             if (text.isEmpty() && lengths.getOrDefault(id, 0) == 0) return
+            cards(payload)
+            options(payload, id)
             finished.add(id)
+            remember(ownMessageIds, id)
+            if (execFromId.isNotBlank()) remember(ownExecIds, execFromId)
+            lastAcceptedOrigin = OutsideRouting.DeviceOrigin.OURS
             onReply(id, text, true)
         }
     }

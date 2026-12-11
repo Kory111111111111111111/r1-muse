@@ -478,7 +478,12 @@ internal class MuseScreen(
                 // Swipe up from the lower half for the controls, down to put them away.
                 if (kotlin.math.abs(dy) < dp(60) || kotlin.math.abs(dy) < 1.5f * kotlin.math.abs(dx)) return false
                 if (dy < 0 && start.y > height * .45f && !hasOptions) { openTray(); return true }
-                if (dy > 0) { if (hasOptions) hideOptions() else closeTray(); return true }
+                if (dy > 0) {
+                    if (hasOptions) { hideOptions(); return true }
+                    if (trayOpen) { closeTray(); return true }
+                    // As on the Charm: a swipe down from the top shows the conversation history.
+                    chatAuto = false; setPage(-1); return true
+                }
                 return false
             }
             if (page == 4) {

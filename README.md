@@ -12,12 +12,13 @@ Not affiliated with Meta or Rabbit.
 | Voice | Hold the side button to talk. Replies are spoken in the Muse voice. |
 | Conversation | Scrollable speech bubbles with pictures and tappable links. |
 | Cards | Hotel results, weather, sports scores and briefings. |
+| Gadget apps | Runs small WebAssembly apps that Muse writes for the device. A supported subset, not full compatibility. See [compatibility](docs/gadget-apps-compatibility.md). |
 | Task Activity | Shows the site and step Muse is working on during a task. |
 | Camera | One tap sends a photo to Muse. |
 | Voice Notes | Recordings of up to 60 seconds, sent to Muse. |
 | Timers and Alarms | Set by voice through Muse, or on the device. |
 | Music | Now-playing pill and controls for any media app on the R1. |
-| Other | Bluetooth pairing, app launcher, four games, theme picker. |
+| Other | Bluetooth pairing, app launcher, eight games, theme picker. |
 | Sleep | The screen turns off on battery. The connection to Muse stays open. |
 
 ## Requirements
@@ -67,4 +68,6 @@ Full list in [CREDITS.md](CREDITS.md). MIT licence.
 
 - [Architecture](docs/architecture.md)
 - [Development](docs/development.md)
+- [Muse Charm parity](docs/charm-parity.md)
+- [Muse gadget app compatibility](docs/gadget-apps-compatibility.md)
 - [Privacy and Security](SECURITY.md)

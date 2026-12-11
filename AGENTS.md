@@ -43,7 +43,7 @@ do not improvise with other partitions, other slots or older images.
 ## Step 3: Install and Configure the App
 
 1. `scripts/install.sh` installs the newest release (or a local build) and applies every setting it can.
-   Read its closing checks.
+   Read its closing checks. Its `--disable-rabbit` option turns off leftover rabbitOS apps; ask first.
 2. If it says credentials are missing: the owner creates an SDK token at `gadgets.muse.ai/settings/sdk-tokens`
    and runs `scripts/import-token.sh` themselves. Then they pair from the Muse phone app
    ([docs/setup.md](docs/setup.md), step 3).
@@ -61,3 +61,18 @@ Java 17 and Android SDK platform 36:
 
 A debug build is signed with that computer's own key, so it will not install over a release build or the other
 way round. Pick one and stay with it.
+
+Before publishing anything, run `python3 scripts/check-public-tree.py`.
+
+## Documents
+
+| Document | Read it for |
+|---|---|
+| [CONTEXT.md](CONTEXT.md) | The project's own words: Muse, avatar, simple mode, gadget command, card, gadget app. |
+| [docs/architecture.md](docs/architecture.md) | Where each part of the app lives and what it may not do. |
+| [docs/development.md](docs/development.md) | Build, test, test hooks, verification levels, releases. |
+| [docs/setup.md](docs/setup.md) | Install, token, pairing, key map, controls, troubleshooting. |
+| [docs/install-android.md](docs/install-android.md) | Replacing rabbitOS with LineageOS. Destructive; owner approves each step. |
+| [docs/charm-parity.md](docs/charm-parity.md) | The Charm's features side by side with this app, and what cannot port. |
+| [docs/gadget-apps-compatibility.md](docs/gadget-apps-compatibility.md) | What the `app.*` gadget commands do, and what is not verified. |
+| [SECURITY.md](SECURITY.md) | What data leaves the device, and the limits of the published build. |

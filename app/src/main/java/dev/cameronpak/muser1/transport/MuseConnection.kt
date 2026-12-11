@@ -1,4 +1,4 @@
-/* Copyright (c) Meta Platforms, Inc. and affiliates. Licensed under Apache-2.0. */
+﻿/* Copyright (c) Meta Platforms, Inc. and affiliates. Licensed under Apache-2.0. */
 package dev.cameronpak.muser1.transport
 
 import dev.cameronpak.muser1.DeviceCredentials
@@ -17,6 +17,24 @@ import java.util.concurrent.atomic.AtomicLong
 
 private const val GADGET_SERVICE = 6
 
+internal fun uploadFrames(id: Long, path: String, body: RequestBody): List<ServiceFrame> {
+    val sink = okio.Buffer()
+    body.writeTo(sink)
+    return listOf(
+        ServiceFrame(id, ApplicationRequest("POST", path, listOf(Header("x-app-id", "hatch-web"),
+            Header("content-type", body.contentType().toString())), byteArrayOf(), false)),
+        ServiceFrame(id, BodyChunk(sink.readByteArray(), true))
+    )
+}
+
+internal fun uploadBody(path: String, bytes: ByteArray): RequestBody =
+    MultipartBody.Builder().setType(MultipartBody.FORM)
+        .addFormDataPart("path", path)
+        .addFormDataPart("overwrite", "true")
+        .addFormDataPart("file", path.substringAfterLast('/'),
+            bytes.toRequestBody("application/octet-stream".toMediaType()))
+        .build()
+
 /** What Muse reads when it asks this gadget what it is (device.guide; at most 4096 bytes). */
 private const val DEVICE_GUIDE = """# Rabbit r1
 
@@ -34,11 +52,46 @@ Today's Briefing: the owner can swipe left from the avatar to open a Today's Bri
 
 Status: device.status reports the device's battery level, charging state, quiet mode, queued voice notes, and active timers or alarms.
 
+Gadget apps: this device runs small WebAssembly apps you write (the Muse gadget apps API 1.3, module "gadget", on_start/on_event/on_frame/on_stop, LVGL-style widgets). To make one: write the C against the SDK's gadget.h, build it to app.wasm on your VM (wasm32-wasi reactor, 256 KB at most, imports only from "gadget", manifest in the gadget.manifest custom section), copy the module onto this device with files.put (path on your VM; name like apps/hello.wasm), then app.install it, then app.run it by id. app.list, app.status and app.logs tell you what happened. The screen is 480x640, touch, one talk button (its 2-second hold closes the app; give an on-screen Close control or use app.stop). Keep apps dark-backgrounded and simple; memory budget 2 MB, 4 million instructions per callback.
+
 Limits: replies are shown on a very small screen, so short answers read best. It connects over Wi-Fi and stays connected while its screen is off; a message from Muse lights the screen.
 """
 
 /** Logcat on a device; a no-op in JVM unit tests, where android.util.Log is not available. */
 private fun note(message: String) { runCatching { android.util.Log.i("MuseR1", message) } }
+
+/** The app.* and files.* commands this gadget implements. */
+private fun appCommandSpecs(): JSONObject {
+    fun spec(description: String, required: JSONObject = JSONObject(), optional: JSONObject = JSONObject(), timeout: Long = 30000): JSONObject =
+        JSONObject().put("description", description).put("required", required).put("optional", optional).put("timeout_ms", timeout)
+    return JSONObject()
+        .put("app.run", spec("Run an installed gadget app by id or a module from workspace/gadgets/apps by path.",
+            optional = JSONObject().put("id", JSONObject().put("type", "string").put("description", "An installed app's id, as app.list reports."))
+                .put("path", JSONObject().put("type", "string").put("description", "A VM app folder or .wasm file under workspace/gadgets/apps.")),
+            timeout = 60000))
+        .put("app.stop", spec("Stop the running gadget app and bring the face back.", timeout = 15000))
+        .put("app.install", spec("Install a gadget app from a VM app folder/file or a gadget-local file previously sent with files.put.",
+            required = JSONObject().put("path", JSONObject().put("type", "string").put("description", "A VM app folder/file or a gadget-local file, e.g. apps/hello.wasm.")),
+            optional = JSONObject().put("id", JSONObject().put("type", "string")).put("name", JSONObject().put("type", "string"))
+                .put("icon", JSONObject().put("type", "string")).put("color", JSONObject().put("type", "string"))
+                .put("sha256", JSONObject().put("type", "string")),
+            timeout = 60000))
+        .put("app.list", spec("List the gadget apps installed on this device, which one runs, and the room left.", timeout = 15000))
+        .put("app.remove", spec("Remove an installed gadget app from this device and its launcher.",
+            required = JSONObject().put("id", JSONObject().put("type", "string").put("description", "The app's id, as app.list reports.")), timeout = 15000))
+        .put("app.status", spec("What runs now: the app, how long, frames and events, and the last exit reason.", timeout = 15000))
+        .put("app.logs", spec("The running or last app's log lines, oldest first.", timeout = 15000))
+        .put("app.api", spec("The supported machine-readable API 1.3 descriptor; this build currently serves one part.",
+            required = JSONObject().put("part", JSONObject().put("type", "integer").put("description", "Use 0.")), timeout = 15000))
+        .put("files.put", spec("Copy a file from this VM onto the device, for apps to read. Send the app's compiled module here, then install it with app.install.",
+            required = JSONObject().put("path", JSONObject().put("type", "string").put("description", "The file's path on this VM.")),
+            optional = JSONObject().put("name", JSONObject().put("type", "string").put("description", "Its device-side name; defaults to the source basename."))
+                .put("sha256", JSONObject().put("type", "string").put("description", "Expected SHA-256; checked before accepting.")),
+            timeout = 120000))
+        .put("files.list", spec("List the files this device holds for apps, with the room left.", timeout = 15000))
+        .put("files.remove", spec("Remove one file this device holds for apps.",
+            required = JSONObject().put("name", JSONObject().put("type", "string")), timeout = 15000))
+}
 
 class MuseConnection(
     private var credentials: DeviceCredentials,
@@ -50,13 +103,16 @@ class MuseConnection(
     private val onDiagnostic: (String) -> Unit = {},
     private val refreshDeviceId: String,
     private val onOutside: (id: String, text: String, parent: String, messageSeq: Long) -> Unit = { _, _, _, _ -> },
+    private val onOutsideCandidate: (id: String, text: String, candidate: OutsideRouting.Candidate) -> Unit = { _, _, _ -> },
     private val onUserMessage: (id: String, seq: Long) -> Unit = { _, _ -> },
+    private val onUserMessageClassified: (id: String, seq: Long, own: Boolean) -> Unit = { _, _, _ -> },
     private val onOptions: (messageId: String, widgetId: String, labels: List<String>) -> Unit = { _, _, _ -> },
     private val onActivity: (String) -> Unit = {},
     private val onImages: (id: String, paths: List<String>) -> Unit = { _, _ -> },
     private val onShowImage: (requestId: String, path: String, durationMs: Long) -> Unit = { _, _, _ -> },
     private val onExtra: (kind: String, data: JSONObject) -> Unit = { _, _ -> },
     private val onClock: (requestId: String, command: String, params: JSONObject) -> Unit = { _, _, _ -> },
+    private val onCommand: (requestId: String, command: String, params: JSONObject) -> Unit = onClock,
 ) {
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
@@ -151,6 +207,11 @@ class MuseConnection(
                     .put("required", JSONObject())
                     .put("optional", JSONObject())
                     .put("timeout_ms", 10000)))
+        // Gadget apps: this device runs Muse's small WebAssembly apps. Register only what is implemented.
+        val appSpecs = appCommandSpecs()
+        for (name in listOf("app.run", "app.stop", "app.install", "app.list", "app.remove", "app.status", "app.logs", "app.api", "files.put", "files.list", "files.remove")) {
+            params.getJSONObject("commands_v2").put(name, appSpecs.getJSONObject(name))
+        }
         sendControl(JSONObject().put("type", "req").put("id", registerId).put("method", "link.register").put("params", params))
         onDiagnostic("gadget_register_sent")
         // The SDK asks for an empty frame at least every 20 s while the session should stay open.
@@ -165,6 +226,9 @@ class MuseConnection(
         controlId = 0L; registered = false
         keepAlive?.cancel(); keepAlive = null
         onDiagnostic(reason)
+        // Registration is tied to this stream. Reuse the normal connection-loss path
+        // so the activity's backoff reconnects and registers a fresh control stream.
+        fail()
     }
     private fun handleControl(value: ServiceValue) {
         val data = when (value) {
@@ -188,6 +252,7 @@ class MuseConnection(
             if (raw.isEmpty()) continue // keepalive
             val message = try { JSONObject(raw.toString(Charsets.UTF_8)) } catch (_: Exception) { continue }
             handleControlMessage(message)
+            if (closed) return
         }
         controlBuffer.reset(); controlBuffer.write(all, at, all.size - at)
         val ended = (value is ApplicationResponse && value.end) || (value is BodyChunk && value.end)
@@ -196,8 +261,7 @@ class MuseConnection(
     private fun handleControlMessage(message: JSONObject) {
         if (message.optString("id") == registerId && !message.has("method")) {
             if (message.has("error") && !message.isNull("error") || (message.has("ok") && !message.optBoolean("ok"))) {
-                note("gadget register rejected: " + message.toString().take(300))
-                onDiagnostic("gadget_register_rejected")
+                closeControl("gadget_register_rejected")
             } else { registered = true; onDiagnostic("gadget_registered") }
             return
         }
@@ -215,10 +279,11 @@ class MuseConnection(
                 else onShowImage(id, path, (params?.optLong("duration_ms", 8000) ?: 8000).coerceIn(1000, 60000))
                 return
             }
-            if (command == "device.status" || command.startsWith("clock.") || command in setOf("display.show_weather", "display.show_score", "display.show_card", "display.show_briefing")) { onClock(id, command, message.optJSONObject("params") ?: JSONObject()); return }
-            if (command == "device.guide") result.put("ok", true)
-                .put("payload", JSONObject().put("format", "markdown").put("guide", DEVICE_GUIDE))
-            else result.put("ok", false).put("error", "unknown command")
+            if (command == "app.api" || command == "device.guide" || command.startsWith("app.") || command.startsWith("files.") ||
+                command == "device.status" || command.startsWith("clock.") || command in setOf("display.show_weather", "display.show_score", "display.show_card", "display.show_briefing")) {
+                onCommand(id, command, message.optJSONObject("params") ?: JSONObject()); return
+            }
+            result.put("ok", false).put("error", "unknown command")
             sendControl(result)
         } else if (event.isNotBlank()) note("gadget event: " + event.filter { it.isLetterOrDigit() || it in "._-" }.take(60))
     }
@@ -233,9 +298,24 @@ class MuseConnection(
     private var noise: NoiseCipherPair? = null
     private var subscription = 0L
     private var closed = false
-    private val replies = ReplyTracker(onUserTranscript, onReply).also { it.onOutside = onOutside; it.onUserMessage = onUserMessage; it.onOptions = onOptions; it.onActivity = onActivity; it.onImages = onImages; it.onExtra = onExtra; it.log = { line -> note(line) } }
+    private val replies = ReplyTracker(onUserTranscript, onReply).also {
+        it.ourDeviceId = refreshDeviceId
+        it.onOutside = onOutside
+        it.onOutsideCandidate = onOutsideCandidate
+        it.onUserMessage = onUserMessage
+        it.onUserMessageClassified = onUserMessageClassified
+        it.onOptions = onOptions
+        it.onActivity = onActivity
+        it.onImages = onImages
+        it.onExtra = onExtra
+        it.log = { line -> note(line) }
+    }
     /** True when the id belongs to a message this gadget sent or a reply within its own turns. */
     fun isOwnTurnMessage(id: String): Boolean = replies.isOwn(id)
+    /** End the active turn window once the reply finishes so later foreign messages route to outside(). */
+    fun finishTurn() { synchronized(lock) { replies.finishTurn() } }
+    /** Seed acknowledged R1 user message IDs across reconnects so follow-ups keep their ownership. */
+    fun seedOwnUserIds(ids: Collection<String>) { synchronized(lock) { replies.seedOwnUserIds(ids) } }
     private var transcriptAfterSeq = 0L
 
     private class Vm(val token: String, val id: String)
@@ -319,7 +399,7 @@ class MuseConnection(
     /** Local diagnostic: the structure of recent chat events (keys, types, short strings), to learn where media lives. */
     suspend fun debugShape(limit: Int) {
         fun shape(v: Any?, depth: Int): String = when (v) {
-            is JSONObject -> if (depth > 6) "{…}" else "{" + v.keys().asSequence().joinToString(",") { k -> "$k:" + shape(v.opt(k), depth + 1) } + "}"
+            is JSONObject -> if (depth > 6) "{â€¦}" else "{" + v.keys().asSequence().joinToString(",") { k -> "$k:" + shape(v.opt(k), depth + 1) } + "}"
             is org.json.JSONArray -> "[" + v.length() + (if (v.length() > 0) " " + shape(v.opt(0), depth + 1) else "") + "]"
             is String -> if (v.startsWith("{") || v.startsWith("[")) "J" + (runCatching { shape(JSONObject(v), depth + 1) }.getOrNull() ?: runCatching { shape(org.json.JSONArray(v), depth + 1) }.getOrDefault("?")) else "'" + v.take(if (v.startsWith("http") || v.startsWith("/")) 150 else 28).replace("\n", " ") + "'" + (if (v.length > 28) "(${v.length})" else "")
             else -> v.toString()
@@ -388,11 +468,12 @@ class MuseConnection(
     }
 
     private suspend fun sendChat(body: ByteArray, afterSeq: Long? = null): String? {
-        // Local addition: once registered, attribute the turn to this gadget, as the SDK's client does.
-        @Suppress("NAME_SHADOWING") val body = if (!registered && !voiceReplies) body else
+        // Local addition: attribute every turn to this gadget's node_id whenever known,
+        // even during the brief window before link.register acknowledges.
+        @Suppress("NAME_SHADOWING") val body = if (refreshDeviceId.isBlank() && !registered && !voiceReplies) body else
             try {
                 val json = JSONObject(body.toString(Charsets.UTF_8))
-                if (registered) json.put("device_id", refreshDeviceId)
+                if (refreshDeviceId.isNotBlank()) json.put("device_id", refreshDeviceId)
                 if (voiceReplies) json.put("output_modality", "voice")
                 json.toString().toByteArray(Charsets.UTF_8)
             } catch (_: Exception) { body }
@@ -575,6 +656,39 @@ class MuseConnection(
         val result = JSONObject().put("method", "link.result").put("id", requestId).put("ok", ok)
         payload?.let { result.put("payload", it) }; error?.let { result.put("error", it) }
         try { synchronized(lock) { sendControl(result) } } catch (_: Exception) {}
+    }
+
+    /**
+     * Local addition: write a file to the Muse's machine (POST /fs/upload), as the SDK's
+     * gadget-side writer does. Only under the apps folder, with a size bound.
+     */
+    suspend fun putFile(path: String, bytes: ByteArray): Boolean {
+        val clean = path.trim().trimStart('/')
+        if (clean.isBlank() || bytes.isEmpty() || bytes.size > 3 * 1024 * 1024) return false
+        if (clean.split('/').any { it == ".." || it.isBlank() }) return false
+        val body = uploadBody(clean, bytes)
+        return try { gadgetPost("/fs/upload", body, 60_000) }
+        catch (error: CancellationException) { throw error }
+        catch (_: Exception) { false }
+    }
+
+    private suspend fun gadgetPost(path: String, body: okhttp3.RequestBody, timeoutMs: Long): Boolean {
+        val result = CompletableDeferred<GadgetResponse>()
+        var id = 0L
+        try {
+            synchronized(lock) {
+                check(!closed && noise != null) { "Not connected" }
+                id = ids.getAndIncrement()
+                streams[id] = Stream(path, null, 64 * 1024, result)
+                uploadFrames(id, path, body).forEach { sendFrame(it, GADGET_SERVICE) }
+            }
+            val reply = withTimeout(timeoutMs) { result.await() }
+            return reply.status in 200..299
+        } finally {
+            synchronized(lock) {
+                if (streams.remove(id) != null && !closed) try { sendFrame(ServiceFrame(id, Reset(1, "cancelled")), GADGET_SERVICE) } catch (_: Exception) {}
+            }
+        }
     }
 
     /**

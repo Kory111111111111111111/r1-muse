@@ -23,6 +23,7 @@ class SideButtonService : AccessibilityService() {
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
     private var acceptAfter = 0L
     private var pressedActivity: MainActivity? = null
+    private var pressedAt: Long = 0
     private var recordingActivity: MainActivity? = null
     private val locked get() = keyguard.isKeyguardLocked || keyguard.isDeviceLocked
     private fun doubleTapAction() = getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getString("side_button_double_tap", "none") ?: "none"
@@ -88,6 +89,7 @@ class SideButtonService : AccessibilityService() {
                 val activity = MainActivity.foreground
                 handle(gesture.down(event.downTime, !locked, activity?.hasPlayback == true), event.downTime)
                 pressedActivity = activity
+                pressedAt = event.downTime
                 handler.removeCallbacks(hold)
                 handler.postAtTime(hold, event.downTime + SideButtonGesture.HOLD_MS)
             }
@@ -130,7 +132,7 @@ class SideButtonService : AccessibilityService() {
                 multiPress.onAction(action, atTime, doubleTapEnabled)
                 val activity = pressedActivity
                 if (activity != null && MainActivity.foreground === activity) {
-                    if (activity.beginSideButtonRecording()) recordingActivity = activity
+                    if (activity.beginSideButtonRecording(pressedAt)) recordingActivity = activity
                 } else {
                     // Returning Home never opens the microphone on this same press.
                     startActivity(Intent(this, MainActivity::class.java).apply {

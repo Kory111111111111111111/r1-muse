@@ -1,23 +1,53 @@
 package dev.cameronpak.muser1.transport
 
 /**
- * Local addition: the speak/stay-silent decision for a finished Muse message this gadget did not open.
+ * Local addition: the speak/stay-silent decision for a finished Muse message arriving outside an
+ * open active turn.
  *
- * Muse sends two kinds of "outside" messages. Proactive ones (blank [parent]) are news and are spoken.
- * Answers carry no parent id on this account, so the chat sequence decides instead: an answer belongs to
- * the latest question before it. A question asked on the phone keeps the gadget silent; a question asked
- * here makes the answer ours. Muse's tasks can take extra sequence slots between a question and its
- * answer, so a bounded window is matched rather than one exact position.
+ * Protocol facts observed on live Muse VMs:
+ * - User and direct assistant turns carry `chat_context.device_id` (ours matches `refreshDeviceId`;
+ *   phone/web turns carry another device ID).
+ * - Delayed proactive follow-ups carry `metadata.proactive_reply_to_message_id` pointing at the
+ *   user turn they follow up on, often without `chat_context.device_id`.
+ * - Assistant events carry `chat_event_seq` / `seq` (not `message_seq`), and `metadata.root_message_execution_id`
+ *   ties answers to their originating user turn.
+ *
+ * When a gadget's own device ID is known (`requirePositiveOwnership = true`), outside messages are
+ * shown and spoken only with positive ownership evidence for this gadget.
  *
  * This lives beside [ReplyTracker] and is pure so the decision itself is testable: the caller
  * (`MainActivity.receiveOutside`) only binds it to connection and clock state.
  */
-internal object OutsideRouting {
+object OutsideRouting {
     /** Chat-sequence slots an unthreaded answer may trail its question by (Muse tasks occupy slots). */
     const val FOREIGN_ANSWER_WINDOW = 6L
 
     /** How long an unsequenced foreign question keeps later proactive messages silent. */
     const val FOREIGN_QUESTION_MEMORY_MS = 90_000L
+
+    enum class DeviceOrigin {
+        OURS,
+        FOREIGN,
+        UNKNOWN,
+    }
+
+    /**
+     * Metadata extracted from an outside assistant event, together with whether referenced IDs
+     * belong to turns opened on this gadget.
+     */
+    data class Candidate(
+        val parent: String = "",
+        val proactiveParent: String = "",
+        val messageSeq: Long = 0L,
+        val deviceOrigin: DeviceOrigin = DeviceOrigin.UNKNOWN,
+        val isThread: Boolean = false,
+        val scheduledDelivery: Boolean = false,
+        val ownTurn: Boolean = false,
+        val ownProactiveParent: Boolean = false,
+        val ownExec: Boolean = false,
+        val foreignExec: Boolean = false,
+        val requirePositiveOwnership: Boolean = true,
+    )
 
     /**
      * The caller's memory of the latest user questions: chat sequences (0 when unknown) and when the
@@ -30,24 +60,32 @@ internal object OutsideRouting {
     )
 
     /**
-     * True when the message should be shown and spoken. `ownTurn` is the caller's answer to
-     * "did this gadget open the turn [parent] belongs to"; it is only consulted when [parent] is set.
+     * True when the outside message belongs to this gadget and should be shown and spoken.
      */
     fun shouldSpeak(
-        parent: String,
-        messageSeq: Long,
-        ownTurn: Boolean,
-        seen: Seen,
-        nowMs: Long,
+        candidate: Candidate,
+        seen: Seen = Seen(),
+        nowMs: Long = 0L,
     ): Boolean {
-        // Threaded answer: the parent id is protocol truth.
-        if (parent.isNotBlank()) return ownTurn
-        // Unthreaded: sequence decides when both sides have one, otherwise the recent-question memory.
-        val foreignAnswer = if (seen.lastForeignUserSeq > 0 && messageSeq > 0) {
+        if (candidate.deviceOrigin == DeviceOrigin.FOREIGN) return false
+        if (candidate.scheduledDelivery) return false
+        if (candidate.foreignExec) return false
+        if (candidate.proactiveParent.isNotBlank()) return candidate.ownProactiveParent
+        if (candidate.parent.isNotBlank() && !candidate.ownTurn) return false
+        if (candidate.isThread && candidate.deviceOrigin != DeviceOrigin.OURS && !candidate.ownTurn) return false
+
+        val positiveOwn = candidate.deviceOrigin == DeviceOrigin.OURS ||
+            candidate.ownTurn ||
+            candidate.ownProactiveParent ||
+            candidate.ownExec
+        if (positiveOwn) return true
+        if (candidate.requirePositiveOwnership) return false
+
+        val foreignAnswer = if (seen.lastForeignUserSeq > 0 && candidate.messageSeq > 0) {
             val limit =
                 if (seen.lastOwnUserSeq > seen.lastForeignUserSeq) seen.lastOwnUserSeq
                 else seen.lastForeignUserSeq + FOREIGN_ANSWER_WINDOW
-            messageSeq > seen.lastForeignUserSeq && messageSeq <= limit
+            candidate.messageSeq > seen.lastForeignUserSeq && candidate.messageSeq <= limit
         } else {
             val askedAt = seen.lastForeignUserAtMs
             askedAt != null && nowMs - askedAt < FOREIGN_QUESTION_MEMORY_MS

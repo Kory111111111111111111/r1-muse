@@ -23,10 +23,10 @@ device from firing them, pass the per-install key readable only over `adb shell 
     adb shell "am start -n dev.cameronpak.muser1/.MainActivity --es r1_hook_key $KEY --es r1_test <name>"
 
 Names: `tumble`, `celebrate`, `wake`, `work` (`--es text` for the task name), `tray`, `options`, `rest`, `lock`,
-`pill`, `news`, `say` and `outside` (`--es text '...'`), `pics`, `cards`, `music`, `musiccard`, `bluetooth`, `apps`,
-`alarm`, `theme`, `timer` (`--ei n` seconds), `weather` (`--es text 'Light rain'`, `--ei n 1` for night), `score`,
+`pill`, `music`, `musiccard`, `bluetooth`, `apps`, `alarm`, `theme`, `timer` (`--ei n` seconds), `weather`
+(`--es text 'Light rain'`, `--ei n 1` for night), `score`, `shape` (`--ei n` item limit; logs what Muse sends) and
 `briefing` (draws the small full-screen card; the Today's Briefing page is fed by the `display.show_briefing`
-command, not a hook). `say` sends a real message to Muse.
+command, not a hook). No hook sends a real message to Muse.
 
 Log tag: `MuseR1`.
 

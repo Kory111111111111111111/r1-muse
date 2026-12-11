@@ -13,3 +13,7 @@ Voice notes are recordings of up to a minute sent to Muse as one turn; they are 
 
 A gadget command is something Muse can ask the device to do (show a picture, set a timer, show a weather card).
 A card is a full-screen answer drawn by the device from data Muse sends.
+
+A gadget app is a small WebAssembly program Muse writes for the device. It runs in a bounded sandbox against a
+fixed set of host functions; not every SDK call is implemented. Compatibility means the implemented subset only,
+and its status is in [docs/gadget-apps-compatibility.md](docs/gadget-apps-compatibility.md).

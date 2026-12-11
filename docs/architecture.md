@@ -21,6 +21,10 @@ Protocol notes:
 - Hotel lists, links and answer buttons arrive as widgets on the assistant message.
 - Weather and scores arrive as plain text. The cards exist because the device registers commands
   (`display.show_weather`, `display.show_score`, `display.show_card`) and asks Muse to call them.
+- The registered command set is `display.show_image`, `display.show_weather`, `display.show_score`,
+  `display.show_card`, `display.show_briefing`, `clock.set_timer`, `clock.set_alarm`, `device.guide`, and the
+  draft `app.*` and `files.*` group. Only implemented commands are registered; see
+  [Muse gadget app compatibility](gadget-apps-compatibility.md) for the `app.*` subset.
 - Use only routes documented in the public gadget SDK, or addresses Muse itself sends. Do not guess others.
 
 ## Interface
@@ -33,7 +37,8 @@ Protocol notes:
 | `AvatarVideo.kt` | Loops the avatar clips. |
 | `ControlTray.kt`, `Panels.kt` | The swipe-up tray, settings pages, voice notes. |
 | `Polish.kt` | Alarm card, theme picker, weather, score and briefing cards. |
-| `Toys.kt` | The four games. |
+| `Toys.kt` | The eight games. |
+| `gadgetapps/` | Runs the WebAssembly apps Muse writes: module validation, a bounded Chicory runtime, a widget host, an app store, staging files and the launcher. See [Muse gadget app compatibility](gadget-apps-compatibility.md). |
 | `Music.kt` | Reads what is playing from Android's media sessions; pill and card. |
 | `Bluetooth.kt`, `WebActivity.kt`, `CameraActivity.kt` | Bluetooth page, in-app page viewer, camera. |
 | `SideButtonService.kt`, `SideButtonGesture.kt` | Accessibility service that reads the side button and wheel. |
@@ -45,3 +50,5 @@ Protocol notes:
 - The link stays up while the screen is dark (partial wake lock), so Muse can wake the device with a message.
 - Everything avatar-specific must be measured from the avatar at run time (its outline, its colour). No
   constants tuned to one character.
+- Gadget apps run bounded: a memory limit, an instruction budget per callback, capped storage and file sizes, and
+  only the imports the validator allows. Advertise no `app.*` capability the host does not implement.

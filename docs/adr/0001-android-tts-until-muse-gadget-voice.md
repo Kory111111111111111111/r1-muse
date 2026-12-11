@@ -1,7 +1,9 @@
-> Historical upstream design note, retained for attribution. For this fork's current behavior see [README](https://github.com/youlim-bot/MUSE-Gadget-for-Rabbit-r1). This note is not a current verification claim.
+> Historical upstream design note, retained for attribution. Status: superseded. This note is not a current claim:
+> the app now asks for Muse's own voice by default (`output_modality: "voice"`, **Settings > Agent > Muse's own
+> voice**), and falls back to ElevenLabs or Android TTS. For current behavior see [README](../../README.md).
 
 ---
-status: accepted
+status: superseded
 date: 2026-10-03
 ---
 

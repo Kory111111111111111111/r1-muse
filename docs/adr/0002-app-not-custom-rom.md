@@ -1,7 +1,10 @@
-> Historical upstream design note, retained for attribution. For this fork's current behavior see [README](https://github.com/youlim-bot/MUSE-Gadget-for-Rabbit-r1). This note is not a current verification claim.
+> Historical upstream design note, retained for attribution. Status: superseded. This note is not a current claim:
+> installing LineageOS on the R1 is now covered by [Install Android](../install-android.md), which flashes a GSI, and
+> the side-button key map writes to `/data/system`. The app itself is still what this repository builds. For current
+> behavior see [README](../../README.md).
 
 ---
-status: accepted
+status: superseded
 date: 2026-10-03
 ---
 

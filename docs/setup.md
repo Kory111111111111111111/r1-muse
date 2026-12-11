@@ -20,6 +20,15 @@ scripts/install.sh
 
 Run it again to update.
 
+If the script reports leftover rabbitOS apps, it lists them and stops there. Add `--disable-rabbit` to turn them off:
+
+```sh
+scripts/install.sh --disable-rabbit
+```
+
+They can take the home screen back from this app. The change is reversible with `adb shell pm enable <package>`.
+Ask the owner before you turn them off.
+
 ## 2. Import the SDK Token
 
 1. Create a token at [gadgets.muse.ai/settings/sdk-tokens](https://gadgets.muse.ai/settings/sdk-tokens). The [SDK terms](https://gadgets.muse.ai/sdk-terms) apply.
