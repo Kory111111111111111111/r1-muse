@@ -80,6 +80,7 @@ To remove the key map: turn on **Rooted debugging**, run `adb root`, delete `/da
 | Hold side button and turn the wheel | Volume. |
 | Tap or stroke the avatar | The avatar reacts. |
 | Swipe up from the bottom edge | Opens the tray: camera, voice notes, conversation, games, settings. |
+| Share text from another app | Opens Muse with the text in the composer, ready to send. |
 | Turn the R1 upside down | The avatar tumbles and the screen rotates. |
 
 ## Optional Settings
@@ -87,6 +88,7 @@ To remove the key map: turn on **Rooted debugging**, run `adb root`, delete `/da
 | Setting | Command | Effect |
 |---|---|---|
 | No lock screen | `adb shell locksettings set-disabled true` | A tap wakes directly into the app. Removes lock-screen protection. |
+| Default assistant | `adb shell cmd role add-role-holder android.app.role.ASSISTANT dev.cameronpak.muser1` | Invoking Android Assistant opens Muse. Hold the side button to speak. Undo with `adb shell cmd role remove-role-holder android.app.role.ASSISTANT dev.cameronpak.muser1`. |
 | Wireless debugging | `adb tcpip 5555`, then `adb connect <R1 address>:5555` | adb without the cable. |
 
 ## Known Limitations
