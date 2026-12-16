@@ -8,9 +8,9 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Local addition: fetch the paired Muse's own avatar (still and animation clips) from the VM's
- * Gadget API, the same source the official firmware's avatar sync reads
- * (muse-gadget-sdk/esp32/docs/avatar-sources.md). Files are cached in app-private storage.
+ * Pulls the paired Muse's avatar still and clips from the VM Gadget API, the same source the
+ * official firmware reads (muse-gadget-sdk/esp32/docs/avatar-sources.md). Cached in app-private
+ * storage.
  */
 internal object AvatarSync {
     private const val TAG = "MuseR1"
@@ -31,7 +31,7 @@ internal object AvatarSync {
     fun still(context: Context): File? = File(dir(context), "still.img").takeIf { it.length() > 0 }
     fun clip(context: Context, name: String): File? = File(dir(context), "$name.mp4").takeIf { it.length() > 0 }
 
-    /** Returns true when any file changed. Never throws for an ordinary network or API failure. */
+    /** True when a file changed. An ordinary network or API failure returns false. */
     suspend fun sync(context: Context, connection: MuseConnection, onChanged: () -> Unit): Boolean {
         var changed = false
         try {
@@ -44,8 +44,8 @@ internal object AvatarSync {
                 context.getSharedPreferences("avatar_sync", Context.MODE_PRIVATE).edit().putString("theme", it).apply()
             }
             val prefs = context.getSharedPreferences("avatar_sync", Context.MODE_PRIVATE)
-            // The clips of a new avatar are made after its picture, without a new revision, so the set
-            // of clips on offer is part of what "unchanged" means.
+            // New clips arrive after the picture, without a new revision, so the clip set counts
+            // as part of "unchanged".
             val offered = avatar.optJSONObject("video_variants")?.keys()?.asSequence()?.sorted()?.joinToString(",").orEmpty()
             val same = revision != 0L && prefs.getLong("revision", -1) == revision && prefs.getString("clips", null) == offered
             dir(context).mkdirs()
@@ -75,20 +75,20 @@ internal object AvatarSync {
                 val target = File(dir(context), "$name.mp4")
                 val path = url(variants?.optJSONObject(name))
                 if (path == null) {
-                    // The avatar changed and the new one has no such clip: an old avatar's clip must not play on.
+                    // New avatar, no clip of this name. An old avatar's clip must not play on.
                     if (!same && target.exists()) { target.delete(); changed = true; onChanged() }
                     continue
                 }
                 if (same && target.length() > 0) continue
                 if (download(connection, path, target)) { changed = true; onChanged() } else complete = false
             }
-            // Diagnostic: the light-appearance copies, to compare with the dark ones we show.
+            // Diagnostic only: the light copies, to compare with the dark ones shown.
             for (name in listOf("working", "idle", "waiting_for_subagents", "connecting")) {
                 val light = variants?.optJSONObject(name)?.optString("light").orEmpty()
                 val target = File(dir(context), "light_$name.mp4")
                 if (light.startsWith(PREFIX) && target.length() == 0L) download(connection, light, target)
             }
-            // The clip Muse shows on a video call, listed apart from the others.
+            // The video-call clip, kept apart from the others.
             url(avatar.optJSONObject("call_idle_videos"))?.let { path ->
                 val target = File(dir(context), "call_idle.mp4")
                 if (!same || target.length() == 0L) { if (download(connection, path, target)) { changed = true; onChanged() } }

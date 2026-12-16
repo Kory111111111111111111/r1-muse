@@ -13,7 +13,7 @@ scripts/install.sh
 | Action | Detail |
 |---|---|
 | Installs | The latest release APK, or a local build if one exists. |
-| Grants | Microphone, camera, location, notifications, Bluetooth, exact alarms. |
+| Grants | Microphone, camera, location, notifications, Bluetooth and exact alarms. |
 | Enables | Side-button service, now-playing access, background connection. |
 | Sets | The app as the home screen. |
 | Does not | Uninstall, clear data, reboot, or change the lock screen. |
@@ -80,6 +80,8 @@ To remove the key map: turn on **Rooted debugging**, run `adb root`, delete `/da
 | Hold side button and turn the wheel | Volume. |
 | Tap or stroke the avatar | The avatar reacts. |
 | Swipe up from the bottom edge | Opens the tray: camera, voice notes, conversation, games, settings. |
+| Swipe left from the avatar | Opens the Today page: local weather and calendar cards, then the briefing Muse wrote. |
+| Tap the calendar card | Opens today's agenda. Choose **Allow calendar access** the first time. |
 | Share text from another app | Opens Muse with the text in the composer, ready to send. |
 | Turn the R1 upside down | The avatar tumbles and the screen rotates. |
 

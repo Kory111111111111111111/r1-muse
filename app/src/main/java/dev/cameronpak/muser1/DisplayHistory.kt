@@ -39,7 +39,7 @@ internal fun decodeHistory(text: String): List<ConversationTurn> {
     }
 }
 
-/** Local text only. The app-lifetime writer survives activity recreation and orders clear after updates. */
+/** Local text only. One writer for the app's life, so a clear is not overtaken by an old update. */
 internal class DisplayHistory(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "display-history.json"))
     private val writes = Channel<String>(Channel.CONFLATED)
@@ -72,7 +72,7 @@ internal class DisplayHistory(context: Context) {
         }
     }
 
-    /** Called when decoding failed: set the unreadable file aside (kept as .bad) and go back to an empty history. */
+    /** After a decode failure: keep the unreadable file as .bad and start empty. */
     fun quarantine(): Boolean = synchronized(lock) {
         val had = latest != null || file.baseFile.exists()
         if (file.baseFile.exists()) {

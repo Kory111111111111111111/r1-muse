@@ -1,10 +1,9 @@
 package dev.cameronpak.muser1
 
-import android.app.Dialog
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,7 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 
-/** Muse-owned settings directory. Android owns Wi-Fi credentials and the connection panel. */
+/** Settings directory. Android owns Wi-Fi credentials and the connection panel. */
 internal class MuseSettingsDialog(
     context:Context,
     private val entries:List<Entry>,
@@ -35,16 +34,19 @@ internal class MuseSettingsDialog(
         val root=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(6),dp(16),dp(8));setBackgroundColor(MuseTheme.background)}
         val head=LinearLayout(context).apply{gravity=Gravity.CENTER_VERTICAL}
         head.addView(text(22f,MuseTheme.ink).apply{this.text=t("설정","設定","Settings");typeface=Typeface.DEFAULT_BOLD;maxLines=1;setAutoSizeTextTypeUniformWithConfiguration(14,22,1,android.util.TypedValue.COMPLEX_UNIT_SP)},LinearLayout.LayoutParams(0,-2,1f))
-        head.addView(Button(context).apply{text=t("닫기","閉じる","Close");isAllCaps=false;textSize=13f;setTextColor(accent);setPadding(0,0,0,0);minimumWidth=0;minWidth=0;setOnClickListener{dismiss()}},LinearLayout.LayoutParams(dp(64),dp(48)))
+        head.addView(Button(context).apply{text=t("닫기","閉じる","Close");isAllCaps=false;textSize=13f;setTextColor(accent);setPadding(0,0,0,0);minimumWidth=0;minWidth=0;setOnClickListener{MuseTheme.haptic(this,MuseTheme.Haptic.TAP);dismiss()}},LinearLayout.LayoutParams(dp(64),dp(48)))
         root.addView(head,LinearLayout.LayoutParams(-1,dp(52)))
         val rows=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL}
         var section=""
         entries.forEach { entry->
-            if(entry.section!=section){section=entry.section;rows.addView(text(11f,accent).apply{text=section;setPadding(dp(3),dp(13),0,dp(7))},LinearLayout.LayoutParams(-1,-2))}
+            if(entry.section!=section){section=entry.section;rows.addView(text(11f,accent).apply{text=section;setPadding(dp(3),dp(13),0,dp(7));isAccessibilityHeading=true},LinearLayout.LayoutParams(-1,-2))}
             val row=LinearLayout(context).apply{
                 orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(9),dp(10),dp(9));minimumHeight=dp(60)
-                background=GradientDrawable().apply{setColor(MuseTheme.panel);cornerRadius=dp(12).toFloat()}
-                tag="settings_${entry.id}";isClickable=true;isFocusable=true;setOnClickListener{entry.action()}
+                background=StateListDrawable().apply{
+                    addState(intArrayOf(android.R.attr.state_pressed),GradientDrawable().apply{setColor(MuseTheme.mix(MuseTheme.panel,MuseTheme.ink,MuseTheme.State.PRESSED));cornerRadius=dp(12).toFloat()})
+                    addState(intArrayOf(),GradientDrawable().apply{setColor(MuseTheme.panel);cornerRadius=dp(12).toFloat()})
+                }
+                tag="settings_${entry.id}";isClickable=true;isFocusable=true;setOnClickListener{MuseTheme.haptic(this,MuseTheme.Haptic.TAP);entry.action()}
             }
             val labels=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL}
             labels.addView(text(15f,MuseTheme.ink).apply{text=entry.title;maxLines=2},LinearLayout.LayoutParams(-1,-2))

@@ -1,12 +1,12 @@
 package dev.cameronpak.muser1.pairing
 
 /**
- * Per-window peer confirmation gate for BLE pairing.
+ * Confirms each BLE peer on the r1 screen before pairing.
  *
- * The BLE protocol mandates `pairing_auth = "none"`, so physical confirmation on the r1 screen is the trust
- * anchor before disclosing the SDK token or accepting account credentials. An approved address stays
- * approved for reconnects within the same pairing window; a different address, a denial, or a closed window
- * clears approval. Stale callbacks from disconnected sessions are ignored.
+ * The protocol fixes `pairing_auth` to "none", so the tap on the screen is the only trust check
+ * before the SDK token or account credentials go out. An approved address stays approved for
+ * reconnects in the same window; another address, a refusal or a closed window clears it. Callbacks
+ * from disconnected sessions are dropped.
  */
 internal class PairingGate {
     enum class Decision { STALE, ALLOWED, DENIED }
@@ -30,7 +30,7 @@ internal class PairingGate {
 
     fun isApproved(): Boolean = sessionApproved
 
-    /** Returns `null` when the peer is already approved in this window, else a token for [resolve]. */
+    /** Null when the peer is already approved in this window, otherwise a token for [resolve]. */
     fun requireConfirm(address: String, sessionGeneration: Long): Long? {
         if (sessionApproved) return null
         if (address.isNotBlank() && address == approvedAddress) {

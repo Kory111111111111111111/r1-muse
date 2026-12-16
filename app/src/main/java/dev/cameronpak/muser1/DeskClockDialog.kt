@@ -1,8 +1,6 @@
 package dev.cameronpak.muser1
 
 import android.app.Activity
-import android.app.Dialog
-import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -25,7 +23,7 @@ internal class DeskClockDialog(host: Activity, private val battery: () -> Int, o
             while(isShowing) {
                 if(!BuildConfig.DEMO && !ClockWeather.permitted(context)) {
                     weather.text=UiText.text(context,"날씨 · 터치하여 위치 허용","天気 · タップして位置を許可","Weather · tap to allow location")
-                    source.text=if(BuildConfig.DEMO) "OFFLINE DEMO · SAMPLE DATA" else UiText.text(context,"날씨 조회에 대략적인 위치를 사용합니다","天気の取得におおよその位置を使用","Uses approximate location for weather")
+                    source.text=""
                     break
                 }
                 metrics.visibility=android.view.View.GONE
@@ -41,7 +39,7 @@ internal class DeskClockDialog(host: Activity, private val battery: () -> Int, o
                     weather.contentDescription="${result.place} · ${result.temperature}°C · ${ClockWeather.description(context,result.code)}"
                     metrics.text=ClockWeather.metrics(UiText.language(context),result)
                     metrics.visibility=android.view.View.VISIBLE
-                    source.text=if(BuildConfig.DEMO) "OFFLINE DEMO · SAMPLE DATA" else UiText.text(context,"시간대·일별 예보 · ","時間別・日別予報 · ","Hourly/daily forecast · ") + "Open-Meteo · " + LocalDateTime.now().minusSeconds((android.os.SystemClock.elapsedRealtime()-result.fetched)/1000).format(DateTimeFormatter.ofPattern("HH:mm"))
+                    source.text=if(BuildConfig.DEMO) "OFFLINE DEMO · SAMPLE DATA" else "Open-Meteo · " + LocalDateTime.now().minusSeconds((android.os.SystemClock.elapsedRealtime()-result.fetched)/1000).format(DateTimeFormatter.ofPattern("HH:mm"))
                 } catch(e: Exception) {
                     if(!currentCoroutineContext().isActive) throw e
                     weather.text=UiText.text(context,"위치·날씨를 확인할 수 없습니다","位置・天気を取得できません","Location / weather unavailable")
@@ -74,10 +72,6 @@ internal class DeskClockDialog(host: Activity, private val battery: () -> Int, o
             setOnClickListener { dismiss() }
         }
         for (view in listOf(date,time,weather,metrics,source,charge,detail)) root.addView(view,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = pad/2 })
-        root.addView(TextView(host).apply {
-            text = UiText.text(host,"터치하여 대화로", "タップして会話へ", "Tap to return to conversation")
-            textSize = 13f; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER
-        })
         weather.setOnClickListener {
             if(!BuildConfig.DEMO && !ClockWeather.permitted(context)) ClockWeather.request(weatherHost)
             else { weatherScope.coroutineContext.cancelChildren(); refreshWeather(forceRefresh=true) }

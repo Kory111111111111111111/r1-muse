@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * Links the stock SDK fixtures against the host table GadgetHost registers. A wrong Wasm type for
- * any advertised function — for example a void sys_log offered as returning i32 — fails here with
+ * an advertised function fails here, for example a void sys_log declared to return i32, with
  * Chicory's UnlinkableException instead of on the device.
  */
 class GadgetHostLinkTest {

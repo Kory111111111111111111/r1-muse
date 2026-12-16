@@ -9,7 +9,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
-/** One installed app: its id, launcher look, and bytes. */
+/** One installed app. */
 internal class InstalledApp(
     val id: String,
     val name: String,
@@ -22,11 +22,9 @@ internal class InstalledApp(
 )
 
 /**
- * Installed gadget apps: app-private storage with atomic writes, bounded counts and sizes,
- * and an explicit catalog so removal is real removal. Mirrors the upstream store's invariants
- * (24 apps, about 2 MB, catalog replaced by rename) on the gadget's own files dir.
+ * Installed gadget apps on the gadget's own files dir. Same limits as the upstream store:
+ * 24 apps, about 2 MB, atomic writes, and a catalog replaced by rename.
  */
-/** Where the store keeps its files; tests point it at a temp dir, production at context.filesDir. */
 internal class GadgetAppStore(private val root: File) {
     constructor(context: Context) : this(File(context.filesDir, "gadget_apps"))
 
@@ -103,7 +101,7 @@ internal class GadgetAppStore(private val root: File) {
         )
     }
 
-    /** The module bytes for a fresh install (already validated by the caller). */
+    /** Installs a module the caller already validated. */
     @Synchronized
     fun install(
         module: ByteArray,
@@ -169,7 +167,7 @@ internal class GadgetAppStore(private val root: File) {
     @Synchronized
     fun freeBytes(): Int = (MAX_TOTAL_BYTES - list().sumOf { it.bytes }).coerceAtLeast(0)
 
-    /** The gadget's own files partition for apps (files.put/files.list/files.remove). */
+    /** The partition behind files.put, files.list and files.remove. */
     private val filesDir: File = File(dir, "files").apply { mkdirs() }
 
     @Synchronized
@@ -222,7 +220,7 @@ internal class GadgetAppStore(private val root: File) {
         return resolveFile(filesDir, name, createParents = false).isFile
     }
 
-    /** The app's private state folder: state_save/state_load land here when offline. */
+    /** Where state_save and state_load keep the offline copy. */
     fun stateDir(appId: String): File {
         if (!GadgetValidator.validId(appId)) throw StoreException("invalid app id for state storage")
         val target = File(dir, "state/$appId")
@@ -257,7 +255,7 @@ internal class GadgetAppStore(private val root: File) {
         atomicWrite(catalogFile, json.toString().toByteArray(Charsets.UTF_8))
     }
 
-    /** Write whole, then rename: a crash never leaves a half-written file under the real name. */
+    /** Write to a temp name, then rename, so a crash cannot leave a half-written file. */
     private fun atomicWrite(target: File, bytes: ByteArray) {
         val temp = File(target.parentFile, target.name + ".tmp-" + System.nanoTime())
         try {

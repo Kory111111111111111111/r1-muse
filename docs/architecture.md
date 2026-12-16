@@ -33,7 +33,9 @@ Protocol notes:
 |---|---|
 | `MainActivity.kt` | Owns the connection, a turn's life cycle, speech, settings, sleep and wake, test hooks. Large; also holds the older interface. |
 | `MuseScreen.kt` | The simple-mode screen: avatar, captions, conversation bubbles, cards in the chat, lock, tumble, music pill, overlays. |
-| `SummaryPanel.kt`, `BriefingStore.kt` | The Today's Briefing page (swipe left from the avatar): a headline and items Muse fills through `display.show_briefing`, kept on disk for the next launch. |
+| `SummaryPanel.kt`, `BriefingStore.kt`, `BriefingHeader.kt` | The Today page (swipe left from the avatar) hosts the two local tiles and the briefing Muse fills through `display.show_briefing`. The briefing refreshes on a pull and is kept on disk for the next launch. |
+| `WeatherTile.kt`, `WeatherSettingsDialog.kt` | Local Open-Meteo weather and its place and temperature settings. |
+| `CalendarTile.kt`, `CalendarToday.kt` | The device date and today's agenda, read from the Android calendar provider with permission. The agenda stays on the device. |
 | `AvatarVideo.kt` | Loops the avatar clips. |
 | `ControlTray.kt`, `Panels.kt` | The swipe-up tray, settings pages, voice notes. |
 | `Polish.kt` | Alarm card, theme picker, weather, score and briefing cards. |

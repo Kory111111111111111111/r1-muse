@@ -2,24 +2,37 @@ package dev.cameronpak.muser1
 
 import android.app.Activity
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 
 /**
- * Local addition: a plain page viewer for links Muse puts in the chat. The r1 has no browser and no
- * Back key: the round button closes the page, and a tap of the side button goes back.
+ * Page viewer for links Muse puts in the chat. The r1 has no browser and no Back key, so the round
+ * button closes the page and a tap of the side button goes back.
  */
 class WebActivity : Activity() {
     private lateinit var web: WebView
+    private var backCallback: OnBackInvokedCallback? = null
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val url = intent.getStringExtra("url").orEmpty()
         if (!url.startsWith("https://") && !url.startsWith("http://")) { finish(); return }
+        val density = resources.displayMetrics.density
+        val progress = View(this).apply {
+            setBackgroundColor(MuseTheme.accentBright(this@WebActivity))
+            pivotX = 0f
+            scaleX = 0f
+        }
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -28,25 +41,49 @@ class WebActivity : Activity() {
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             webViewClient = WebViewClient() // links stay inside this viewer
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    progress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                    progress.scaleX = (newProgress / 100f).coerceIn(0f, 1f)
+                }
+            }
             setBackgroundColor(Color.WHITE)
         }
-        val density = resources.displayMetrics.density
+        val closeNormal = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(MuseTheme.alpha(MuseTheme.panel, 215)) }
+        val closePressed = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(MuseTheme.mix(MuseTheme.panel, MuseTheme.ink, MuseTheme.State.PRESSED)) }
         val close = TextView(this).apply {
             text = "\u2715"; textSize = 18f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
-            background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(MuseTheme.alpha(MuseTheme.panel, 210)) }
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), closePressed)
+                addState(intArrayOf(), closeNormal)
+            }
             contentDescription = "Close page"
-            setOnClickListener { finish() }
+            setOnClickListener { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); finish() }
         }
-        val size = (46 * density).toInt()
+        val size = (48 * density).toInt()
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(MuseTheme.background)
             addView(web, FrameLayout.LayoutParams(-1, -1))
+            addView(progress, FrameLayout.LayoutParams(-1, (3 * density).toInt().coerceAtLeast(2), Gravity.TOP))
             addView(close, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.END).apply { topMargin = (10 * density).toInt(); rightMargin = (10 * density).toInt() })
         })
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback = OnBackInvokedCallback { handleBack() }.also {
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
+            }
+        }
+        @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         web.loadUrl(url)
     }
+    private fun handleBack() {
+        if (::web.isInitialized && web.canGoBack()) web.goBack() else finish()
+    }
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { if (::web.isInitialized && web.canGoBack()) web.goBack() else finish() }
-    override fun onDestroy() { if (::web.isInitialized) web.destroy(); super.onDestroy() }
+    override fun onBackPressed() { handleBack() }
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33) backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+        if (::web.isInitialized) web.destroy()
+        super.onDestroy()
+    }
 }

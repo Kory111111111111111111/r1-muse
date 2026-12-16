@@ -13,7 +13,7 @@ import java.io.FileInputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** Main-thread facade. Android speech remains available until ElevenLabs is provisioned. */
+/** Main-thread front end. Android speech stays available until ElevenLabs is set up. */
 internal class SpeechOutput(private val context: Context, private val onState: (String) -> Unit) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store get() = (context.applicationContext as MuseApp).store
@@ -27,7 +27,7 @@ internal class SpeechOutput(private val context: Context, private val onState: (
     private fun waitingFile(config: ElevenLabsConfig, language: String) = File(context.cacheDir,
         "waiting-${ReplyWaiting.cacheKey(config.voiceId, ReplyWaiting.MODEL, language)}.mp3")
 
-    /** Idle only; callers cancel before a turn. A miss never creates a request on its behalf. */
+    /** Idle only. Callers cancel before a turn, and a miss does not start a request. */
     fun warmWaiting(language: String) {
         if (BuildConfig.DEMO || closed || hasPlayback || warmup?.isActive == true) return
         val config = store.elevenLabs() ?: return
@@ -46,7 +46,7 @@ internal class SpeechOutput(private val context: Context, private val onState: (
                 }
                 warmed.add(key)
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { warmed.add(key) } // Retry on next app start, never delay a turn.
+            catch (_: Exception) { warmed.add(key) } // try again on the next start, not now
         }
     }
 
@@ -58,7 +58,7 @@ internal class SpeechOutput(private val context: Context, private val onState: (
         queue.add(Part("", { "" }, 0, language, config, cached = file, reading = false))
         startWorker()
     }
-    /** Local addition: play a ready MP3 (a reply in Muse's own voice) through the same serial queue. */
+    /** Plays a ready MP3 (a reply in Muse's voice) through the same serial queue. */
     fun playFile(file: File) {
         if (closed || file.length() <= 0) return
         queue.add(Part("", { "" }, 0, "en", null, cached = file, reading = false))
@@ -110,7 +110,7 @@ internal class SpeechOutput(private val context: Context, private val onState: (
                 while (queue.isNotEmpty()) {
                     val part = queue.removeFirst()
                     if (part.cached != null) {
-                        // Same serial worker owns the waiting clip and reply audio: no overlap.
+                        // One worker plays the waiting clip and the reply, so they cannot overlap.
                         try { play(part.cached, TimedSpeech(byteArrayOf(), emptyList()), part) }
                         catch (e: CancellationException) { throw e }
                         catch (_: Exception) { part.cached.delete() }

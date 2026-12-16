@@ -23,10 +23,10 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Local addition: the Charm's games, as seen in owners' reviews: a carousel of eight (fidget spinner, tennis,
- * pinball, marble maze, breakout, etch-a-sketch, magic 8-ball, whack-a-mole), each with a title card,
- * a name in spaced capitals and page dots; a tap starts it.
- * The Charm renders them in 3D; here they are drawn with light, shade and shadow to read the same way.
+ * The eight Charm games: fidget spinner, tennis, pinball, marble maze, breakout, etch-a-sketch,
+ * magic 8-ball and whack-a-mole. Each has a title card with the name in spaced capitals and
+ * page dots, and a tap starts it. The Charm draws them in 3D. Here they are flat, shaded so
+ * they read the same way.
  */
 internal class Toys(context: Context, private var accent: Int) : View(context) {
     var onBack: () -> Unit = {}
@@ -41,6 +41,11 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
     private var index = 0
     private var slide = 0f                 // carousel offset while a page change animates, in screen widths
     private var playing = false
+    val isPlaying get() = playing
+    fun exitGame() {
+        if (!playing) return
+        playing = false; listen(false); leftUp = false; rightUp = false; invalidate()
+    }
     private var opened = 0L                // when the game was started, for the short loading veil
     private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; color = MuseTheme.ink }
@@ -53,7 +58,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
     private fun tone(s: Float, v: Float) = MuseTheme.tone(accent, s, v)
     init { defaultFocusHighlightEnabled = false }
 
-    // ---------------------------------------------------------------- shared drawing
+    // shared drawing
     private fun ball(c: Canvas, x: Float, y: Float, r: Float, lift: Float = 0f) {
         p.shader = null; p.style = Paint.Style.FILL; p.color = Color.argb(90, 0, 0, 0)
         c.drawOval(x - r + lift * .5f, y + r * .55f + lift, x + r + lift * .5f, y + r * 1.25f + lift, p)
@@ -74,12 +79,12 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         p.alpha = 255; p.shader = LinearGradient(x - r, y - r, x + r, y + r, Color.WHITE, Color.rgb(120, 128, 146), Shader.TileMode.CLAMP)
         c.drawCircle(x, y, r, p); p.shader = null; p.style = Paint.Style.FILL
     }
-    private fun label(c: Canvas, words: String, y: Float, size: Float = 15f, color: Int = MuseTheme.ink) {
+    private fun label(c: Canvas, words: String, y: Float, size: Float = 15f, color: Int = MuseTheme.ink, xOffset: Float = 0f) {
         text.typeface = MuseTheme.mono; text.letterSpacing = .16f; text.textSize = dp(size); text.color = color; text.isFakeBoldText = true
-        c.drawText(words, width / 2f, y, text); text.letterSpacing = 0f; text.isFakeBoldText = false
+        c.drawText(words, width / 2f + xOffset, y, text); text.letterSpacing = 0f; text.isFakeBoldText = false
     }
 
-    // ---------------------------------------------------------------- spinner
+    // spinner
     private var angle = 0f; private var speed = 0f; private var grab = false
     private var touchAngle = 0f; private var touchTime = 0L; private var tick = 0f
     private fun spinner(c: Canvas, cx: Float, cy: Float, r: Float, turn: Float, blur: Float) {
@@ -112,7 +117,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         if (abs(angle - tick) > 120f) { tick = angle; if (abs(speed) > 200f) MuseTheme.haptic(this, MuseTheme.Haptic.SELECT) }
     }
 
-    // ---------------------------------------------------------------- tennis
+    // tennis
     private var bx = 0f; private var bz = .5f; private var by = .3f      // ball: across (-1..1), depth (0 near .. 1 far), height
     private var vx = 0f; private var vz = 0f; private var vy = 0f
     private var me = 0f; private var foe = 0f                            // racket positions across the court
@@ -169,7 +174,6 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         for (z in floatArrayOf(.25f, .75f)) c.drawLine(courtX(-1f, z), courtY(z), courtX(1f, z), courtY(z), p)
         p.style = Paint.Style.FILL
         racket(c, foe, .97f, false)
-        // The net at half depth.
         val ny = courtY(.5f); val nh = height * .07f * scale(.5f) * 1.6f
         p.color = Color.argb(150, 40, 46, 60); c.drawRect(courtX(-1.05f, .5f), ny - nh, courtX(1.05f, .5f), ny, p)
         p.color = Color.WHITE; c.drawRect(courtX(-1.05f, .5f), ny - nh - dp(3f), courtX(1.05f, .5f), ny - nh, p)
@@ -184,7 +188,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         if (now < quipUntil) { text.textSize = dp(18f); text.color = Color.rgb(80, 88, 112); c.drawText(quip, width / 2f, height * .56f, text) }
     }
 
-    // ---------------------------------------------------------------- pinball (table units: 0..1 across, 0..1.42 down)
+    // pinball (table units: 0..1 across, 0..1.42 down)
     private var px = .93f; private var py = 1.2f; private var pvx = 0f; private var pvy = 0f
     private var inLane = true; private var score = 0; private var balls = 3; private var over = false
     private var leftUp = false; private var rightUp = false; private var leftA = 0f; private var rightA = 0f   // 0 rest .. 1 raised
@@ -288,7 +292,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         }
     }
 
-    // ---------------------------------------------------------------- marble maze
+    // marble maze
     private val cells = 6
     private var wallsRight = Array(cells) { BooleanArray(cells) { true } }
     private var wallsDown = Array(cells) { BooleanArray(cells) { true } }
@@ -395,7 +399,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         if (!small) ball(c, left + mx * cell, top + my * cell, cell * .2f)
     }
 
-    // ---------------------------------------------------------------- breakout
+    // breakout
     private var paddleX = .5f; private var bbX = .5f; private var bbY = .85f; private var bbVx = .32f; private var bbVy = -.62f
     private var bricks = BooleanArray(20) { true }; private var bScore = 0; private var bLives = 3; private var bOver = false
     private fun bLeft() = width * .07f; private fun bTop() = dp(90f); private fun bW() = width * .86f; private fun bH() = height - dp(180f)
@@ -424,7 +428,6 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
             }
         }
         if (bricks.none { it }) { bricks = BooleanArray(20) { true }; bScore += 50; resetBall() }
-        // Paddle.
         val pw = .24f; val py0 = .90f
         if (bbVy > 0f && bbY + r >= py0 && bbY - r <= py0 + .04f && abs(bbX - paddleX) < pw / 2f + r) {
             bbY = py0 - r; bbVy = -abs(bbVy); bbVx = (bbX - paddleX) * 1.6f; MuseTheme.haptic(this, MuseTheme.Haptic.SELECT)
@@ -458,7 +461,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         } else ball(c, X(.5f), Y(.62f), size * .035f)
     }
 
-    // ---------------------------------------------------------------- etch-a-sketch
+    // etch-a-sketch
     private var etchX = .5f; private var etchY = .5f
     private val etchPath = mutableListOf<FloatArray>()
     private var etchTouch = false; private var etchLastX = 0f; private var etchLastY = 0f; private var etchPathAtDown = 0
@@ -481,10 +484,10 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
             p.color = Color.argb(70, 0, 0, 0); c.drawCircle(kxPx + dp(2f), kyPx + dp(3f), dp(16f), p)
             p.alpha = 255; p.shader = RadialGradient(kxPx - dp(5f), kyPx - dp(5f), dp(22f), intArrayOf(Color.WHITE, Color.rgb(170, 176, 190), Color.rgb(80, 86, 104)), floatArrayOf(0f, .6f, 1f), Shader.TileMode.CLAMP); c.drawCircle(kxPx, kyPx, dp(16f), p); p.shader = null
         }
-        if (!small) label(c, "DRAG TO DRAW  ·  SHAKE OR TAP TO CLEAR", height - dp(20f), 11f, MuseTheme.alpha(MuseTheme.ink, 150))
+        if (!small && etchPath.size <= 1) label(c, "DRAG · SHAKE TO CLEAR", height - dp(20f), 11f, MuseTheme.alpha(MuseTheme.ink, 150))
     }
 
-    // ---------------------------------------------------------------- magic 8-ball
+    // magic 8-ball
     private var magicAnswer = ""; private var magicShakeUntil = 0L; private var magicShowUntil = 0L
     private val magicAnswers = arrayOf("IT IS CERTAIN", "WITHOUT A DOUBT", "YES DEFINITELY", "YOU MAY RELY ON IT", "AS I SEE IT YES", "MOST LIKELY", "OUTLOOK GOOD", "SIGNS POINT TO YES", "REPLY HAZY TRY AGAIN", "ASK AGAIN LATER", "BETTER NOT TELL YOU", "CANNOT PREDICT NOW", "DON'T COUNT ON IT", "MY REPLY IS NO", "VERY DOUBTFUL")
     private fun drawMagic(c: Canvas, cx: Float, cy: Float, r: Float, small: Boolean = false) {
@@ -515,7 +518,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         if (!small && !shaking && !showing) label(c, "TAP TO SHAKE", height - dp(24f), 13f, MuseTheme.alpha(MuseTheme.ink, 180))
     }
 
-    // ---------------------------------------------------------------- whack-a-mole
+    // whack-a-mole
     private var wScore = 0; private var wTimeLeft = 30f; private var wOver = false
     private val moles = LongArray(9) { 0L }
     private val moleStart = LongArray(9) { 0L }
@@ -555,7 +558,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         }
     }
 
-    // ---------------------------------------------------------------- frame, carousel, touch
+    // frame, carousel, touch
     private fun closeChip() = RectF(dp(10f), dp(10f), dp(58f), dp(58f))
     private fun title(c: Canvas, which: Int, offset: Float) {
         val cx = width / 2f + offset; val cy = height * .40f
@@ -571,7 +574,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
             6 -> drawMagic(c, cx, cy, width * .26f, small = true)
             else -> drawWhack(c, cx, cy, width * .5f, small = true)
         }
-        label(c, names[which], height * .80f + 0f * offset)
+        label(c, names[which], height * .80f, xOffset = offset)
     }
     override fun onDraw(c: Canvas) {
         val t = now; val dt = if (last == 0L) 0f else (t - last).coerceAtMost(40) / 1000f; last = t
@@ -584,8 +587,15 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
             title(c, index, slide * width)
             for (i in names.indices) { val x = width / 2f + (i - (names.size - 1) / 2f) * dp(14f); p.shader = null; p.color = if (i == index) MuseTheme.ink else MuseTheme.alpha(MuseTheme.ink, 90)
                 if (i == index) c.drawRoundRect(x - dp(9f), height * .86f - dp(2.5f), x + dp(9f), height * .86f + dp(2.5f), dp(2.5f), dp(2.5f), p) else c.drawCircle(x, height * .86f, dp(2.5f), p) }
-            p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.strokeCap = Paint.Cap.ROUND; p.color = MuseTheme.alpha(MuseTheme.ink, 200)
-            c.drawLine(dp(38f), dp(26f), dp(28f), dp(36f), p); c.drawLine(dp(28f), dp(36f), dp(38f), dp(46f), p); p.style = Paint.Style.FILL; p.strokeCap = Paint.Cap.BUTT
+            val back = closeChip()
+            p.shader = null; p.style = Paint.Style.FILL; p.color = MuseTheme.panel
+            c.drawCircle(back.centerX(), back.centerY(), back.width() / 2f, p)
+            p.style = Paint.Style.STROKE; p.strokeWidth = dp(1f); p.color = MuseTheme.panelStroke
+            c.drawCircle(back.centerX(), back.centerY(), back.width() / 2f, p)
+            p.strokeWidth = dp(2.4f); p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND; p.color = MuseTheme.ink
+            c.drawLine(back.centerX() + dp(3f), back.centerY() - dp(7f), back.centerX() - dp(4f), back.centerY(), p)
+            c.drawLine(back.centerX() - dp(4f), back.centerY(), back.centerX() + dp(3f), back.centerY() + dp(7f), p)
+            p.style = Paint.Style.FILL; p.strokeCap = Paint.Cap.BUTT
             postInvalidateOnAnimation(); return
         }
         when (index) {
@@ -594,7 +604,7 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
             1 -> { stepTennis(dt); drawTennis(c) }
             2 -> { stepPinball(dt); val w = min(width * .86f, (height - dp(40f)) / tableH); drawPinball(c, (width - w) / 2f, (height - w * tableH) / 2f, w) }
             3 -> { stepMaze(dt); drawMaze(c, width / 2f, height / 2f, min(width, height) * .80f)
-                label(c, "TILT TO ROLL  ·  SOLVED $wins", height - dp(18f), 11f, MuseTheme.alpha(MuseTheme.ink, 150)) }
+                label(c, if (wins == 0) "TILT TO ROLL" else "SOLVED $wins", height - dp(18f), 11f, MuseTheme.alpha(MuseTheme.ink, 150)) }
             4 -> { stepBreakout(dt); drawBreakout(c, width / 2f, height / 2f, min(width, height) * .8f) }
             5 -> drawEtch(c, width / 2f, height / 2f, min(width * .82f, height * .55f))
             6 -> drawMagic(c, width / 2f, height / 2f, min(width, height) * .32f)
@@ -605,11 +615,11 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
         p.style = Paint.Style.STROKE; p.strokeWidth = dp(2.6f); p.strokeCap = Paint.Cap.ROUND; p.color = MuseTheme.ink
         c.drawLine(chip.centerX() - dp(6f), chip.centerY() - dp(6f), chip.centerX() + dp(6f), chip.centerY() + dp(6f), p); c.drawLine(chip.centerX() - dp(6f), chip.centerY() + dp(6f), chip.centerX() + dp(6f), chip.centerY() - dp(6f), p)
         p.style = Paint.Style.FILL; p.strokeCap = Paint.Cap.BUTT
-        // A short veil while the game "loads", with the name and a bar, as on the Charm.
         val since = t - opened
-        if (since < 650) { p.color = Color.argb((255 * (1f - (since / 650f) * (since / 650f))).toInt().coerceIn(0, 255), 0, 0, 0); c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p)
-            if (since < 480) { label(c, names[index], height * .80f); p.color = MuseTheme.alpha(MuseTheme.ink, 70); c.drawRoundRect(width / 2f - dp(34f), height * .86f - dp(2.5f), width / 2f + dp(34f), height * .86f + dp(2.5f), dp(2.5f), dp(2.5f), p)
-                p.color = MuseTheme.ink; c.drawRoundRect(width / 2f - dp(34f), height * .86f - dp(2.5f), width / 2f - dp(34f) + dp(68f) * since / 480f, height * .86f + dp(2.5f), dp(2.5f), dp(2.5f), p) } }
+        if (since < 220) {
+            p.color = Color.argb((255 * (1f - since / 220f)).toInt().coerceIn(0, 255), 0, 0, 0)
+            c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p)
+        }
         postInvalidateOnAnimation()
     }
     private var downX = 0f; private var downY = 0f; private var downAt = 0L
@@ -635,15 +645,16 @@ internal class Toys(context: Context, private var accent: Int) : View(context) {
             if (action == MotionEvent.ACTION_UP) {
                 val dx = e.x - downX; val dy = e.y - downY
                 when {
-                    tap && e.x < dp(70f) && e.y < dp(70f) -> onBack()
+                    tap && closeChip().contains(e.x, e.y) -> { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); onBack() }
                     tap -> start()
                     abs(dx) > dp(50f) && abs(dx) > abs(dy) -> { index = (index + if (dx < 0) 1 else -1).mod(names.size); slide = if (dx < 0) 1f else -1f; last = 0L; MuseTheme.haptic(this, MuseTheme.Haptic.SELECT) }
-                    dy > dp(70f) -> onBack()
+                    dy > dp(70f) -> { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); onBack() }
                 }
             }
             invalidate(); return true
         }
-        if (tap && closeChip().contains(e.x, e.y)) { playing = false; listen(false); leftUp = false; rightUp = false; invalidate(); return true }
+        if (now - opened < 120) return true
+        if (tap && closeChip().contains(e.x, e.y)) { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); exitGame(); return true }
         when (index) {
             0 -> { val a = Math.toDegrees(atan2((e.y - height / 2f).toDouble(), (e.x - width / 2f).toDouble())).toFloat()
                 when (action) {

@@ -12,12 +12,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.provider.Settings
 
 /**
- * Local addition: the Charm's Bluetooth page (Bluetooth, Phones, Speakers, Available devices), drawn with the
- * settings list. Pairing uses Android's public calls. Connecting and forgetting are not open to ordinary apps on
- * every Android build, so when Android refuses, the row says so and Android's own Bluetooth screen opens.
+ * Bluetooth page built from the settings list: Bluetooth, Phones, Speakers, Available devices.
+ * Pairing uses Android's public calls. Ordinary apps may not connect or forget devices on every
+ * build, so when Android refuses, the row says so and opens Android's own Bluetooth screen.
  */
 @SuppressLint("MissingPermission")
 internal class BluetoothPage(private val context: Context, accent: Int, onBack: () -> Unit,
@@ -87,10 +86,13 @@ internal class BluetoothPage(private val context: Context, accent: Int, onBack: 
             BluetoothClass.Device.Major.PHONE -> "Phones"; BluetoothClass.Device.Major.AUDIO_VIDEO -> "Speakers"; else -> "Other devices" }
         fun iconFor(name: String) = when (name) { "Phones" -> "phone"; "Speakers" -> "speaker"; else -> "bluetooth" }
         for (name in listOf("Phones", "Speakers", "Other devices")) for (device in paired.filter { group(it) == name }) {
-            list += SettingsRow(name, device.name ?: device.address, { if (connected(device)) "Connected" else "Paired" }, icon = iconFor(name), kind = RowKind.STATUS) { opened = if (opened == device.address) null else device.address }
+            list += SettingsRow(name, device.name ?: device.address, { if (connected(device)) "Connected" else "Paired" }, icon = iconFor(name), kind = RowKind.STATUS) {
+                opened = if (opened == device.address) null else device.address
+                view.rebuild()
+            }
             if (opened == device.address) {
                 list += SettingsRow(name, "Connect", icon = "link", kind = RowKind.ACTION) { connect(device) }
-                list += SettingsRow(name, "Forget device", icon = "forget", kind = RowKind.ACTION) { forget(device); opened = null }
+                list += SettingsRow(name, "Forget device", icon = "forget", kind = RowKind.ACTION) { forget(device); opened = null; view.rebuild() }
             }
         }
         val fresh = found.values.filter { device -> paired.none { it.address == device.address } }

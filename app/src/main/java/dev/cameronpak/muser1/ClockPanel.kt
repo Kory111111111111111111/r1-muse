@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.*
@@ -33,7 +32,7 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
     private fun button(s:String,action:()->Unit)=Button(this).apply{text=s;isAllCaps=false;textSize=13f;setTextColor(MuseTheme.accentBright(this@ClockPanel));background=GradientDrawable().apply{setColor(MuseTheme.panel);cornerRadius=dp(14).toFloat()};setOnClickListener{runCatching{action()}.onFailure{MuseAlertDialogBuilder(host).setMessage(t("설정하지 못했습니다. 권한과 시간을 확인해 주세요.","権限と時刻を確認してください。","Could not save. Check permissions and time.")).setPositiveButton("OK",null).show()}}}
     init {
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(MuseTheme.background);setPadding(dp(12),dp(16),dp(12),dp(12))}
-        root.addView(button(t("‹ 대화로","‹ 会話へ","‹ Conversation")){if(editing)showList()else close()},LinearLayout.LayoutParams(-1,dp(40)))
+        root.addView(button(t("‹ 대화로","‹ 会話へ","‹ Back")){if(editing)showList()else close()},LinearLayout.LayoutParams(-1,dp(48)))
         root.addView(label(t("알람 · 타이머","アラーム・タイマー","Alarms · timers"),20f))
         scroll=ScrollView(this);content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};scroll.addView(content);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));footer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};root.addView(footer,LinearLayout.LayoutParams(-1,-2));view=root
     }
@@ -53,7 +52,7 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
     }
     private fun showList(){footer.removeAllViews();editing=false;signature="";render()}
     private fun editor(title:String){footer.removeAllViews();editing=true;content.removeAllViews();countdowns.clear();content.addView(label(title,18f));(content.parent as? ScrollView)?.scrollTo(0,0)}
-    private fun row(vararg controls:View){val line=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL};controls.forEach{line.addView(it,LinearLayout.LayoutParams(0,dp(46),1f).apply{setMargins(dp(3),dp(4),dp(3),dp(4))})};content.addView(line)}
+    private fun row(vararg controls:View){val line=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL};controls.forEach{line.addView(it,LinearLayout.LayoutParams(0,dp(48),1f).apply{setMargins(dp(3),dp(4),dp(3),dp(4))})};content.addView(line)}
     private fun save(c:ClockCommand){
         if(!permission()){pendingPermission=c;return}
         runCatching{LocalClock.add(this,c)}.onSuccess{pendingPermission=null;Toast.makeText(this,t("R1에 설정됨","R1に設定しました","Saved on R1"),Toast.LENGTH_SHORT).show();showList()}.onFailure{help()}
@@ -73,7 +72,6 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
         setFormatter{n->"%02d".format(n)}
     }
     private fun wheels(left:NumberPicker,right:NumberPicker,leftText:String,rightText:String){
-        content.addView(label(t("숫자를 위아래로 밀어 선택하세요","数字を上下にスワイプ","Swipe numbers up or down"),11f))
         val labels=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
         for(text in listOf(leftText,rightText))labels.addView(label(text,13f).apply{gravity=Gravity.CENTER;setPadding(0,0,0,0)},LinearLayout.LayoutParams(0,dp(28),1f))
         content.addView(labels)
@@ -97,8 +95,7 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
         val hour=picker(23,initial.hour);val minute=picker(59,0)
         wheels(hour,minute,t("시","時","Hour"),t("분","分","Minute"))
         val weekdays=CheckBox(this).apply{text=t("평일마다 반복","平日に繰り返す","Repeat weekdays");setTextColor(MuseTheme.ink);textSize=14f}
-        content.addView(weekdays,LinearLayout.LayoutParams(-1,dp(40)))
-        content.addView(label(t("지나간 시간은 다음 날로 설정됩니다","過ぎた時刻は翌日に設定","Past times are set for tomorrow"),11f))
+        content.addView(weekdays,LinearLayout.LayoutParams(-1,dp(48)))
         row(button(t("취소","キャンセル","Cancel")){showList()},button(t("알람 저장","保存","Save alarm")){save(ClockCommand("alarm",hour=hour.value,minute=minute.value,weekdays=weekdays.isChecked))})
     }
     private fun reminder(initialTitle:String="",initialDate:LocalDate=LocalDate.now(),initialHour:Int=LocalTime.now().plusHours(1).hour,initialMinute:Int=LocalTime.now().minute){
@@ -113,7 +110,7 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
         dateButton=button(dateText()){
             reminderDate(title.text.toString(),date,hour.value,minute.value)
         }
-        content.addView(dateButton,LinearLayout.LayoutParams(-1,dp(44)))
+        content.addView(dateButton,LinearLayout.LayoutParams(-1,dp(48)))
         row(button(t("오늘","今日","Today")){date=LocalDate.now();dateButton.text=dateText()},button(t("내일","明日","Tomorrow")){date=LocalDate.now().plusDays(1);dateButton.text=dateText()})
         wheels(hour,minute,t("시 · 24시간","時・24時間","Hour · 24-hour"),t("분","分","Minute"))
         row(button(t("취소","キャンセル","Cancel")){showList()},button(t("리마인더 저장","保存","Save reminder")){
@@ -132,7 +129,6 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
         val day=picker(date.lengthOfMonth(),date.dayOfMonth).apply{minValue=1}
         fun adjust(){day.maxValue=LocalDate.of(year.value,month.value,1).lengthOfMonth()}
         year.setOnValueChangedListener{_,_,_->adjust()};month.setOnValueChangedListener{_,_,_->adjust()}
-        content.addView(label(t("숫자를 위아래로 밀어 선택하세요","数字を上下にスワイプ","Swipe numbers up or down"),12f))
         val labels=LinearLayout(this)
         listOf(t("년","年","Year"),t("월","月","Month"),t("일","日","Day")).forEach{labels.addView(label(it).apply{gravity=Gravity.CENTER},LinearLayout.LayoutParams(0,-2,1f))}
         content.addView(labels)
@@ -145,7 +141,7 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
             else reminder(title,chosen,hour,minute)
         })
     }
-    // Local addition: while something rings, the Charm-style card covers the list.
+    // While something rings, the card covers the list.
     private var alarmCard:AlarmCard?=null
     private fun render(){
         val list=LocalClock.entries(this)
@@ -164,14 +160,13 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
             signature=sig;content.removeAllViews();countdowns.clear()
             if(list.none{it.state=="ringing"}){
             row(button(t("＋ 알람","＋ アラーム","＋ Alarm")){alarm()},button(t("＋ 타이머","＋ タイマー","＋ Timer")){timer()})
-            content.addView(button(t("＋ 리마인더","＋ リマインダー","＋ Reminder")){reminder()},LinearLayout.LayoutParams(-1,dp(40)))
-            content.addView(button(t("알람 음량 ▾","アラーム音量 ▾","Alarm volume ▾")){volumeOpen=!volumeOpen;signature=""},LinearLayout.LayoutParams(-1,dp(38)))
+            content.addView(button(t("＋ 리마인더","＋ リマインダー","＋ Reminder")){reminder()},LinearLayout.LayoutParams(-1,dp(48)))
+            content.addView(button(t(if(volumeOpen)"알람 음량 ▴" else "알람 음량 ▾",if(volumeOpen)"アラーム音量 ▴" else "アラーム音量 ▾",if(volumeOpen)"Alarm volume ▴" else "Alarm volume ▾")){volumeOpen=!volumeOpen;signature=""},LinearLayout.LayoutParams(-1,dp(48)))
             if(!LocalClock.exact(this))content.addView(button(t("알람 권한 설정","アラーム権限","Alarm permission")){permission()})
             if(Build.VERSION.SDK_INT>=34&&!getSystemService(NotificationManager::class.java).canUseFullScreenIntent())content.addView(button(t("잠금화면 알림 허용","全画面通知を許可","Allow full-screen alerts")){startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,Uri.parse("package:$packageName")))})
             if(volumeOpen){
             val audio=getSystemService(android.media.AudioManager::class.java)
-            content.addView(label(t("알람 음량","アラーム音量","Alarm volume"),12f))
-            content.addView(SeekBar(this).apply{max=audio.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM);progress=audio.getStreamVolume(android.media.AudioManager.STREAM_ALARM);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onStartTrackingTouch(v:SeekBar){};override fun onStopTrackingTouch(v:SeekBar){};override fun onProgressChanged(v:SeekBar,n:Int,user:Boolean){if(user)audio.setStreamVolume(android.media.AudioManager.STREAM_ALARM,n,0)}})})
+            content.addView(SeekBar(this).apply{max=audio.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM);progress=audio.getStreamVolume(android.media.AudioManager.STREAM_ALARM);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onStartTrackingTouch(v:SeekBar){};override fun onStopTrackingTouch(v:SeekBar){};override fun onProgressChanged(v:SeekBar,n:Int,user:Boolean){if(user)audio.setStreamVolume(android.media.AudioManager.STREAM_ALARM,n,0)}})},LinearLayout.LayoutParams(-1,dp(48)))
             }
             }
             if(list.isEmpty())content.addView(label(t("설정된 알람·타이머가 없습니다","設定はありません","No alarms or timers")))
@@ -179,7 +174,7 @@ internal class ClockPanel(private val host:Activity,private val close:()->Unit):
                 if(e.title.isNotBlank())content.addView(label(e.title,18f))
                 content.addView(label((if(e.title.isNotBlank())t("리마인더","リマインダー","Reminder")else if(e.kind=="timer")t("타이머","タイマー","Timer")else t("알람","アラーム","Alarm"))+(if(e.weekdays)t(" · 평일"," · 平日"," · Weekdays")else "")))
                 val text=label("",22f);content.addView(text);countdowns[e.id]=text
-                fun action(name:String,a:String){content.addView(button(name){if(a in setOf("resume","enable","snooze")&&!permission())return@button;LocalClock.change(this,e.id,a);signature=""},LinearLayout.LayoutParams(-1,dp(40)))}
+                fun action(name:String,a:String){content.addView(button(name){if(a in setOf("resume","enable","snooze")&&!permission())return@button;LocalClock.change(this,e.id,a);signature=""},LinearLayout.LayoutParams(-1,dp(48)))}
                 when(e.state){"ringing"->{action(t("끄기","停止","Stop"),"stop");action(t("5분 뒤 다시","5分後","Snooze 5 min"),"snooze")};"active"->if(e.kind=="timer")action(t("일시정지","一時停止","Pause"),"pause")else action(t("알람 끄기","オフ","Turn off"),"off");"paused"->action(t("계속","再開","Resume"),"resume");else->if(e.kind=="alarm"&&e.title.isBlank())action(t("알람 켜기","オン","Turn on"),"enable")}
                 action(t("삭제","削除","Delete"),"delete")
             }

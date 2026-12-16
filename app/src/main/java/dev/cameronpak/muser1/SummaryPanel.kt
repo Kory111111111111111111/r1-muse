@@ -3,36 +3,36 @@ package dev.cameronpak.muser1
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import kotlin.math.abs
 
 /**
- * Local addition: the Today's Briefing page, opened by swiping left from the Muse.
- * Styled with MuseTheme tokens to match the Charm's dark inset cards, mono pill tags,
- * and accent-tinted actions. Tap any item to expand it and ask Muse for more details.
+ * The Today page, opened by swiping left from the Muse.
+ *
+ * Weather and calendar are drawn here from this device alone: Open-Meteo for the sky and the
+ * device's calendar provider for the day. They never ask Muse for anything. Below them is what
+ * Muse writes through `display.show_briefing`, under the device's own date.
  */
 @SuppressLint("ViewConstructor")
 internal class SummaryPanel(
     context: Context,
     private var accent: Int,
-    private val onBack: () -> Unit,
     private val onRefresh: () -> Unit,
     private val onAskMore: (BriefingItem) -> Unit,
     private val onUpdateItem: (BriefingItem) -> Unit,
@@ -40,43 +40,157 @@ internal class SummaryPanel(
 
     private var snapshot: BriefingSnapshot? = null
     private var loading: Boolean = false
-    private var loadingLabel: String = "ASKING MUSE FOR TODAY'S BRIEFING…"
+    private var loadingLabel: String = "UPDATING BRIEFING…"
     private var errorText: String? = null
     private var expandedIndex: Int = -1
 
-    private val scroller = ScrollView(context).apply {
-        isVerticalScrollBarEnabled = false
-        overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+    private val scroller = object : ScrollView(context) {
+        init {
+            isVerticalScrollBarEnabled = false
+            isFillViewport = true
+            overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+
+        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(info)
+            if (!loading) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
+                R.id.refresh_today_briefing,
+                UiText.text(context, "브리핑 새로고침", "ブリーフィングを更新", "Refresh briefing"),
+            ))
+        }
+
+        override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean =
+            if (action == R.id.refresh_today_briefing) refreshBriefing() else super.performAccessibilityAction(action, arguments)
     }
-    private val list = LinearLayout(context).apply {
+    private val weatherTile = WeatherTile(context)
+    private val calendarTile = CalendarTile(context, accent)
+    private val briefingList = LinearLayout(context).apply { orientation = VERTICAL }
+    private var briefingDay = LocalDate.now()
+    private var briefingStale = false
+    private var windowVisible = false
+    private var pageActive = true
+    private val dayTick = object : Runnable {
+        override fun run() {
+            snapshot?.let {
+                val stale = BriefingHeader.isStale(it.updatedAt, System.currentTimeMillis())
+                if (briefingDay != LocalDate.now() || briefingStale != stale) renderBriefing()
+            }
+            postDelayed(this, 30_000L)
+        }
+    }
+    private val content = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(28))
+        setPadding(dp(14), dp(16), dp(14), dp(28))
+        addView(LinearLayout(context).apply {
+            isBaselineAligned = false
+            addView(weatherTile, LayoutParams(0, -1, 1f).apply { marginEnd = dp(8) })
+            addView(calendarTile, LayoutParams(0, -1, 1f))
+        }, LayoutParams(-1, -2))
+        addView(calendarTile.agenda, LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        addView(briefingList, LayoutParams(-1, -2))
     }
-    private lateinit var subtitleView: TextView
-    private lateinit var refreshButton: RefreshIconView
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var pullStartX = 0f
+    private var pullStartY = 0f
+    private var pullArmed = false
+    private var pulling = false
+    private var pullProgress = 0f
+    private val pullPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun dpf(value: Float) = value * resources.displayMetrics.density
+    private val zone: ZoneId get() = ZoneId.systemDefault()
 
     init {
         orientation = VERTICAL
         setBackgroundColor(MuseTheme.background)
-        addView(buildHeader(), LayoutParams(-1, -2))
-        addView(
-            View(context).apply { setBackgroundColor(MuseTheme.alpha(MuseTheme.panelStroke, 110)) },
-            LayoutParams(-1, dp(1).coerceAtLeast(1)),
-        )
-        scroller.addView(list, FrameLayout.LayoutParams(-1, -2))
+        scroller.addView(content, FrameLayout.LayoutParams(-1, -2))
         addView(scroller, LayoutParams(-1, 0, 1f))
-        rebuild()
+    }
+
+    /**
+     * Pull down at the top of the page to ask Muse again. The gesture is armed only by a touch
+     * that starts at the top, so a scroll that ends at the top can never fire it. A short accent
+     * bar at the top edge grows with the drag: feedback without a word.
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        var refreshOnRelease = false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                resetPull()
+                pullArmed = !loading && !scroller.canScrollVertically(-1)
+                pullStartX = event.x
+                pullStartY = event.y
+            }
+            MotionEvent.ACTION_MOVE -> if (pullArmed) {
+                val dx = abs(event.x - pullStartX)
+                val dy = event.y - pullStartY
+                if (!pulling && maxOf(dx, abs(dy)) > touchSlop) {
+                    pulling = dy > dx
+                    pullArmed = pulling
+                }
+                if (pulling) setPull((dy / dp(72)).coerceIn(0f, 1f))
+            }
+            MotionEvent.ACTION_UP -> {
+                val dy = event.y - pullStartY
+                refreshOnRelease = pulling && dy >= dp(72) && dy > abs(event.x - pullStartX)
+            }
+        }
+        val handled = super.dispatchTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> resetPull()
+        }
+        return if (refreshOnRelease) refreshBriefing() || handled else handled
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
+        pulling || super.onInterceptTouchEvent(event)
+
+    override fun onTouchEvent(event: MotionEvent): Boolean = pulling || super.onTouchEvent(event)
+
+    private fun refreshBriefing(): Boolean {
+        if (loading) return false
+        MuseTheme.haptic(this, MuseTheme.Haptic.CONFIRM)
+        onRefresh()
+        return true
+    }
+
+    private fun resetPull() {
+        pullArmed = false
+        pulling = false
+        setPull(0f)
+    }
+
+    private fun setPull(value: Float) {
+        if (pullProgress == value) return
+        pullProgress = value
+        invalidate()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (pullProgress <= 0f) return
+        val height = 3f * resources.displayMetrics.density
+        val width = this.width * .5f * pullProgress
+        val left = (this.width - width) / 2f
+        pullPaint.color = accent
+        pullPaint.alpha = (70 + 185 * pullProgress).toInt()
+        canvas.drawRoundRect(left, 0f, left + width, height, height / 2f, height / 2f, pullPaint)
     }
 
     fun applyTheme(value: Int) {
         if (accent != value) {
             accent = value
-            refreshButton.accent = value
-            refreshButton.invalidate()
-            rebuild()
+            calendarTile.applyTheme(value)
+            renderBriefing()
+        }
+    }
+
+    fun onPermissionResult(requestCode: Int) {
+        when (requestCode) {
+            ClockWeather.REQUEST_CODE -> weatherTile.onPermissionResult()
+            CalendarToday.REQUEST_CODE -> calendarTile.onPermissionResult()
         }
     }
 
@@ -86,143 +200,96 @@ internal class SummaryPanel(
         error: String? = null,
         statusLabel: String? = null,
     ) {
-        val changedSnapshot = briefing != snapshot
+        val label = statusLabel?.takeIf { it.isNotBlank() } ?: "UPDATING BRIEFING…"
+        if (briefing == snapshot && isLoading == loading && label == loadingLabel && error == errorText) return
+        if (briefing != snapshot) expandedIndex = -1
         snapshot = briefing
         loading = isLoading
-        loadingLabel = statusLabel?.takeIf { it.isNotBlank() } ?: "ASKING MUSE FOR TODAY'S BRIEFING…"
+        loadingLabel = label
         errorText = error
-        if (changedSnapshot) expandedIndex = -1
-        refreshButton.spinning = isLoading
-        refreshButton.invalidate()
-        rebuild()
+        renderBriefing()
     }
 
     fun scrollToTop() {
-        scroller.scrollTo(0, 0)
+        if (scroller.scrollY != 0) scroller.scrollTo(0, 0)
     }
 
     fun smoothScrollListBy(dy: Int) {
         scroller.smoothScrollBy(0, dy)
     }
 
-    private fun buildHeader(): View {
-        val head = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        val backNormal = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(MuseTheme.panel)
-            setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
-        }
-        val backPressed = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.rgb(40, 41, 40))
-            setStroke(dp(1).coerceAtLeast(1), MuseTheme.inkMuted)
-        }
-        val backBtn = LinearLayout(context).apply {
-            gravity = Gravity.CENTER
-            background = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_pressed), backPressed)
-                addState(intArrayOf(), backNormal)
-            }
-            addView(BackChevron(context, MuseTheme.ink), LayoutParams(dp(16), dp(16)))
-            setOnClickListener {
-                MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
-                onBack()
-            }
-        }
-        head.addView(backBtn, LayoutParams(dp(40), dp(40)))
+    fun dismissDialogs(): Boolean = weatherTile.dismissDialogs()
 
-        val titleCol = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(dp(12), 0, dp(8), 0)
-        }
-        titleCol.addView(TextView(context).apply {
-            text = "TODAY"
-            textSize = 14f
-            setTextColor(MuseTheme.ink)
-            typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
-            letterSpacing = .22f
-            maxLines = 1
-            includeFontPadding = false
-        }, LayoutParams(-1, -2))
-
-        subtitleView = TextView(context).apply {
-            text = formatSubtitle()
-            textSize = 11f
-            setTextColor(MuseTheme.inkMuted)
-            typeface = MuseTheme.mono
-            letterSpacing = .08f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            includeFontPadding = false
-            setPadding(0, dp(3), 0, 0)
-        }
-        titleCol.addView(subtitleView, LayoutParams(-1, -2))
-        head.addView(titleCol, LayoutParams(0, -2, 1f))
-
-        refreshButton = RefreshIconView(context, accent).apply {
-            setOnClickListener {
-                if (loading) return@setOnClickListener
-                MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
-                onRefresh()
-            }
-        }
-        head.addView(refreshButton, LayoutParams(dp(40), dp(40)))
-        return head
+    /** Defer live weather/calendar/briefing checks while the page is off-screen or mid-swipe. */
+    fun setPageActive(active: Boolean) {
+        if (pageActive == active) return
+        pageActive = active
+        weatherTile.setPageActive(active)
+        calendarTile.setPageActive(active)
+        syncDayTick()
     }
 
-    private fun formatSubtitle(): String {
-        val today = LocalDate.now().format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())).uppercase()
-        val updated = snapshot?.updatedAt ?: 0L
-        if (updated <= 0L) return today
-        val time = Instant.ofEpochMilli(updated)
-            .atZone(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
-            .uppercase()
-        return "$today · $time"
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        windowVisible = isVisible
+        if (!isVisible) resetPull()
+        syncDayTick()
     }
 
-    private fun rebuild() {
-        subtitleView.text = formatSubtitle()
-        list.removeAllViews()
+    override fun onDetachedFromWindow() {
+        windowVisible = false
+        removeCallbacks(dayTick)
+        super.onDetachedFromWindow()
+    }
+
+    private fun syncDayTick() {
+        removeCallbacks(dayTick)
+        if (windowVisible && pageActive) post(dayTick)
+    }
+
+    private fun renderBriefing() {
+        val now = System.currentTimeMillis()
+        val updatedAt = snapshot?.updatedAt ?: 0L
+        briefingDay = LocalDate.now()
+        briefingStale = BriefingHeader.isStale(updatedAt, now)
+        briefingList.removeAllViews()
+
+        // Nothing from Muse yet: no label over an empty space.
+        if (loading || snapshot != null) {
+            val age = BriefingHeader.updateLine(updatedAt, now, zone)
+            briefingList.addView(todaySectionHeader(context, "FROM MUSE", age), LayoutParams(-1, -2).apply {
+                topMargin = dp(18); bottomMargin = dp(10)
+            })
+        }
 
         if (loading) {
-            list.addView(buildStatusPill(loadingLabel), LayoutParams(-2, -2).apply {
-                bottomMargin = dp(12)
+            briefingList.addView(buildStatusPill(loadingLabel), LayoutParams(-2, -2).apply {
+                bottomMargin = dp(10)
             })
         }
 
-        errorText?.takeIf { it.isNotBlank() }?.let { err ->
-            list.addView(buildNoticeCard(err), LayoutParams(-1, -2).apply {
-                bottomMargin = dp(12)
-            })
+        val notice = errorText?.takeIf { it.isNotBlank() } ?: BriefingHeader.staleNotice(updatedAt, now, zone)
+        if (notice != null) {
+            briefingList.addView(buildNoticeCard(notice), LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         }
 
-        val current = snapshot
-        if (current == null) {
-            if (!loading) {
-                list.addView(buildEmptyState(), LayoutParams(-1, -2).apply {
-                    topMargin = dp(18)
-                })
-            }
-            return
-        }
+        // No briefing yet: the tiles and the pull gesture are the page. No hint text.
+        val current = snapshot ?: return
 
-        if (current.headline.isNotBlank()) {
-            list.addView(TextView(context).apply {
-                text = current.headline
-                textSize = 18f
+        val headline = BriefingHeader.headline(current.headline, briefingDay)
+        if (headline.isNotBlank()) {
+            briefingList.addView(TextView(context).apply {
+                text = headline
+                textSize = MuseTheme.Type.TITLE_LARGE
                 setTextColor(MuseTheme.ink)
                 typeface = MuseTheme.sans
-                setLineSpacing(0f, 1.15f)
-                setPadding(dp(4), dp(2), dp(4), dp(14))
+                setLineSpacing(0f, MuseTheme.Type.LINE_TITLE)
+                setPadding(dp(4), dp(2), dp(4), dp(12))
             }, LayoutParams(-1, -2))
         }
 
         current.items.forEachIndexed { index, item ->
-            list.addView(buildItemCard(index, item), LayoutParams(-1, -2).apply {
+            briefingList.addView(buildItemCard(index, item), LayoutParams(-1, -2).apply {
                 bottomMargin = dp(10)
             })
         }
@@ -230,7 +297,7 @@ internal class SummaryPanel(
 
     private fun buildStatusPill(label: String): TextView = TextView(context).apply {
         text = label
-        textSize = 10.5f
+        textSize = MuseTheme.Type.LABEL_SMALL
         typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
         letterSpacing = .14f
         setTextColor(MuseTheme.labelInk(accent))
@@ -241,58 +308,30 @@ internal class SummaryPanel(
         }
     }
 
-    private fun buildNoticeCard(message: String): View = LinearLayout(context).apply {
+    private fun buildNoticeCard(message: String): View = object : LinearLayout(context) {
+        override fun getAccessibilityClassName(): CharSequence =
+            if (isClickable) android.widget.Button::class.java.name else super.getAccessibilityClassName()
+    }.apply {
         orientation = VERTICAL
         setPadding(dp(14), dp(12), dp(14), dp(12))
-        background = GradientDrawable().apply {
-            cornerRadius = dpf(16f)
-            setColor(MuseTheme.panel)
-            setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
+        minimumHeight = dp(48)
+        gravity = Gravity.CENTER_VERTICAL
+        background = if (loading) todayCardBackground(context) else StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), todayCardBackground(
+                context, fill = MuseTheme.mix(MuseTheme.panel, MuseTheme.ink, MuseTheme.State.PRESSED),
+            ))
+            addState(intArrayOf(), todayCardBackground(context))
         }
+        isClickable = !loading
+        isFocusable = !loading
+        contentDescription = if (loading) message else "$message Refresh briefing"
+        setOnClickListener { if (!loading) refreshBriefing() }
         addView(TextView(context).apply {
             text = message
-            textSize = 13f
+            textSize = MuseTheme.Type.BODY_MEDIUM
             typeface = MuseTheme.sans
             setTextColor(MuseTheme.inkMuted)
             setLineSpacing(0f, 1.15f)
-        }, LayoutParams(-1, -2))
-    }
-
-    private fun buildEmptyState(): View = LinearLayout(context).apply {
-        orientation = VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
-        setPadding(dp(20), dp(26), dp(20), dp(24))
-        background = GradientDrawable().apply {
-            cornerRadius = dpf(22f)
-            setColor(MuseTheme.panel)
-            setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
-        }
-        addView(buildTagPill("TODAY'S BRIEFING"), LayoutParams(-2, -2).apply {
-            bottomMargin = dp(14)
-        })
-        addView(TextView(context).apply {
-            text = "Get a quiet summary of your day from Muse."
-            textSize = 17f
-            typeface = MuseTheme.sans
-            setTextColor(MuseTheme.ink)
-            gravity = Gravity.CENTER
-            setLineSpacing(0f, 1.18f)
-        }, LayoutParams(-1, -2).apply {
-            bottomMargin = dp(8)
-        })
-        addView(TextView(context).apply {
-            text = "Updates silently without reading aloud. Tap any item to ask Muse for more."
-            textSize = 13f
-            typeface = MuseTheme.sans
-            setTextColor(MuseTheme.inkMuted)
-            gravity = Gravity.CENTER
-            setLineSpacing(0f, 1.18f)
-        }, LayoutParams(-1, -2).apply {
-            bottomMargin = dp(20)
-        })
-        addView(buildAccentPillButton("Generate Briefing") {
-            MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
-            onRefresh()
         }, LayoutParams(-1, -2))
     }
 
@@ -300,19 +339,17 @@ internal class SummaryPanel(
         val expanded = expandedIndex == index
         val card = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(dp(15), dp(13), dp(15), dp(14))
-            background = GradientDrawable().apply {
-                cornerRadius = dpf(20f)
-                setColor(MuseTheme.panel)
-                setStroke(
-                    dp(if (expanded) 2 else 1).coerceAtLeast(1),
-                    if (expanded) accent else MuseTheme.panelStroke,
-                )
-            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = todayCardBackground(
+                context,
+                radius = MuseTheme.Shape.EXTRA_LARGE,
+                stroke = if (expanded) accent else MuseTheme.panelStroke,
+                strokeWidth = if (expanded) 2 else 1,
+            )
             setOnClickListener {
                 MuseTheme.haptic(this, MuseTheme.Haptic.SELECT)
                 expandedIndex = if (expandedIndex == index) -1 else index
-                rebuild()
+                renderBriefing()
             }
         }
 
@@ -334,10 +371,10 @@ internal class SummaryPanel(
 
         card.addView(TextView(context).apply {
             text = item.title
-            textSize = 16f
+            textSize = MuseTheme.Type.TITLE_MEDIUM
             typeface = MuseTheme.sans
             setTextColor(MuseTheme.ink)
-            setLineSpacing(0f, 1.12f)
+            setLineSpacing(0f, 1.3f)
             if (!expanded) {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -347,10 +384,10 @@ internal class SummaryPanel(
         if (item.detail.isNotBlank()) {
             card.addView(TextView(context).apply {
                 text = item.detail
-                textSize = 13.5f
+                textSize = MuseTheme.Type.BODY_MEDIUM
                 typeface = MuseTheme.sans
                 setTextColor(MuseTheme.inkMuted)
-                setLineSpacing(0f, 1.18f)
+                setLineSpacing(0f, MuseTheme.Type.LINE_BODY)
                 if (!expanded) {
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
@@ -360,13 +397,13 @@ internal class SummaryPanel(
         }
 
         if (expanded) {
-            card.addView(buildAccentPillButton("Ask Muse for more  →") {
+            card.addView(buildAccentPillButton("Ask Muse  →") {
                 MuseTheme.haptic(this, MuseTheme.Haptic.CONFIRM)
                 onAskMore(item)
             }, LayoutParams(-1, -2).apply {
                 topMargin = dp(13)
             })
-            card.addView(buildSecondaryPillButton("Update or correct item") {
+            card.addView(buildSecondaryPillButton("Update item") {
                 MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
                 onUpdateItem(item)
             }, LayoutParams(-1, -2).apply {
@@ -378,33 +415,34 @@ internal class SummaryPanel(
 
     private fun buildTagPill(tag: String): TextView = TextView(context).apply {
         text = tag.uppercase()
-        textSize = 10f
+        textSize = MuseTheme.Type.LABEL_SMALL
         typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
         letterSpacing = .16f
         includeFontPadding = false
         setTextColor(MuseTheme.labelInk(accent))
         setPadding(dp(8), dp(4), dp(8), dp(4))
         background = GradientDrawable().apply {
-            cornerRadius = dpf(6f)
+            cornerRadius = dpf(MuseTheme.Shape.SMALL.toFloat())
             setColor(MuseTheme.labelFill(accent))
         }
     }
 
     private fun buildAccentPillButton(label: String, onClick: () -> Unit): TextView {
         val normal = GradientDrawable().apply {
-            cornerRadius = dpf(14f)
+            cornerRadius = dpf(MuseTheme.Shape.FULL.toFloat())
             setColor(accent)
         }
         val pressed = GradientDrawable().apply {
-            cornerRadius = dpf(14f)
-            setColor(MuseTheme.tone(accent, .75f, .82f))
+            cornerRadius = dpf(MuseTheme.Shape.FULL.toFloat())
+            setColor(MuseTheme.mix(accent, MuseTheme.onAccent(accent), MuseTheme.State.PRESSED))
         }
         return TextView(context).apply {
             text = label
-            textSize = 14.5f
+            textSize = MuseTheme.Type.LABEL_LARGE
             typeface = MuseTheme.sans
             gravity = Gravity.CENTER
             setTextColor(MuseTheme.onAccent(accent))
+            minHeight = dp(44)
             setPadding(dp(16), dp(11), dp(16), dp(11))
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_pressed), pressed)
@@ -416,21 +454,22 @@ internal class SummaryPanel(
 
     private fun buildSecondaryPillButton(label: String, onClick: () -> Unit): TextView {
         val normal = GradientDrawable().apply {
-            cornerRadius = dpf(14f)
+            cornerRadius = dpf(MuseTheme.Shape.FULL.toFloat())
             setColor(MuseTheme.background)
             setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
         }
         val pressed = GradientDrawable().apply {
-            cornerRadius = dpf(14f)
-            setColor(Color.rgb(34, 35, 34))
-            setStroke(dp(1).coerceAtLeast(1), MuseTheme.inkMuted)
+            cornerRadius = dpf(MuseTheme.Shape.FULL.toFloat())
+            setColor(MuseTheme.mix(MuseTheme.background, MuseTheme.ink, MuseTheme.State.PRESSED))
+            setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
         }
         return TextView(context).apply {
             text = label
-            textSize = 13.5f
+            textSize = MuseTheme.Type.BODY_MEDIUM
             typeface = MuseTheme.sans
             gravity = Gravity.CENTER
             setTextColor(MuseTheme.ink)
+            minHeight = dp(44)
             setPadding(dp(16), dp(10), dp(16), dp(10))
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_pressed), pressed)
@@ -440,86 +479,4 @@ internal class SummaryPanel(
         }
     }
 
-    private class BackChevron(context: Context, color: Int) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        private val path = Path()
-
-        override fun onDraw(canvas: Canvas) {
-            paint.strokeWidth = 2.4f * resources.displayMetrics.density
-            val cx = width / 2f
-            val cy = height / 2f
-            val s = width * .24f
-            path.rewind()
-            path.moveTo(cx + s * .5f, cy - s)
-            path.lineTo(cx - s * .6f, cy)
-            path.lineTo(cx + s * .5f, cy + s)
-            canvas.drawPath(path, paint)
-        }
-    }
-
-    private class RefreshIconView(context: Context, var accent: Int) : View(context) {
-        var spinning: Boolean = false
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        private val arcBox = RectF()
-        private val arrow = Path()
-
-        override fun onDraw(canvas: Canvas) {
-            val d = resources.displayMetrics.density
-            val cx = width / 2f
-            val cy = height / 2f
-            val r = minOf(width, height) / 2f - d
-
-            fill.color = if (spinning) MuseTheme.panel else accent
-            canvas.drawCircle(cx, cy, r, fill)
-            if (spinning) {
-                stroke.strokeWidth = 1.5f * d
-                stroke.color = accent
-                canvas.drawCircle(cx, cy, r, stroke)
-            }
-
-            val iconColor = if (spinning) accent else MuseTheme.onAccent(accent)
-            stroke.color = iconColor
-            stroke.strokeWidth = 2.2f * d
-            val ir = r * .44f
-            arcBox.set(cx - ir, cy - ir, cx + ir, cy + ir)
-
-            canvas.save()
-            if (spinning) {
-                val angle = ((android.os.SystemClock.uptimeMillis() % 1100L) / 1100f) * 360f
-                canvas.rotate(angle, cx, cy)
-                canvas.drawArc(arcBox, -40f, 290f, false, stroke)
-                // Small arrowhead at the -40° end of the arc.
-                val ax = cx + ir * kotlin.math.cos(Math.toRadians(-40.0)).toFloat()
-                val ay = cy + ir * kotlin.math.sin(Math.toRadians(-40.0)).toFloat()
-                arrow.rewind()
-                arrow.moveTo(ax - 4.2f * d, ay - 0.8f * d)
-                arrow.lineTo(ax + 0.6f * d, ay + 0.4f * d)
-                arrow.lineTo(ax - 0.6f * d, ay - 4.8f * d)
-                canvas.drawPath(arrow, stroke)
-            } else {
-                canvas.drawArc(arcBox, -40f, 290f, false, stroke)
-                // Small arrowhead at the -40° end of the arc.
-                val ax = cx + ir * kotlin.math.cos(Math.toRadians(-40.0)).toFloat()
-                val ay = cy + ir * kotlin.math.sin(Math.toRadians(-40.0)).toFloat()
-                arrow.rewind()
-                arrow.moveTo(ax - 4.2f * d, ay - 0.8f * d)
-                arrow.lineTo(ax + 0.6f * d, ay + 0.4f * d)
-                arrow.lineTo(ax - 0.6f * d, ay - 4.8f * d)
-                canvas.drawPath(arrow, stroke)
-            }
-            canvas.restore()
-
-            if (spinning) postInvalidateOnAnimation()
-        }
-    }
 }

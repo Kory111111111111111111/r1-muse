@@ -16,13 +16,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * The sandboxed runtime for one gadget app, on one dedicated thread. The module is validated
- * first (see [GadgetValidator]); everything it may call is a [GadgetHost] import; every callback
- * is instruction-metered like WAMR's metering in the upstream firmware. A meter overrun, a trap
- * or a host error ends the app and is reported through [Listener].
- *
- * All app execution happens on the runtime thread; the UI thread talks to it through
- * [postEvent]/[stop], and the app's view tree lives on the UI thread (see [GadgetHost]).
+ * Runs one gadget app on its own thread. The module is validated first, every host call is a
+ * [GadgetHost] import, and each callback is metered. A trap, a meter overrun or a host error
+ * ends the app and goes to [Listener].
  */
 internal class GadgetRuntime(
     private val app: InstalledApp,
@@ -32,18 +28,17 @@ internal class GadgetRuntime(
     private val threadName: String = "gadget-app",
 ) {
     interface Listener {
-        /** The module loaded, on_start ran, and the app is live. */
+        /** on_start ran and the app is live. */
         fun onStarted(info: RunInfo)
-        /** The app stopped: [reason] is a STOP_ constant, [exit] the trap message when it trapped. */
+        /** The app stopped. [reason] is a STOP_ constant. */
         fun onStopped(reason: Int, exit: RunInfo.Exit?)
-        /** A sys_log line from the app, seconds-since-start prefixed by the host. */
+        /** A sys_log line, with seconds since start in front. */
         fun onLog(line: String)
     }
 
     data class RunInfo(
         val name: String,
         val bytes: Int,
-        val loadMs: Long,
         val memoryKb: Int,
         val startedAt: Long = SystemClock.elapsedRealtime(),
         var frames: Long = 0,
@@ -51,7 +46,6 @@ internal class GadgetRuntime(
         var peakKb: Int = memoryKb,
     ) {
         data class Exit(val reason: String, val message: String)
-        val runningS get() = (SystemClock.elapsedRealtime() - startedAt) / 1000
     }
 
     private val thread = Thread(this::run, threadName)
@@ -65,7 +59,7 @@ internal class GadgetRuntime(
     private data class Completion(val result: Int, val bytes: ByteArray?)
     private val pendingCompletions = ConcurrentHashMap<Int, Completion>()
 
-    /** The machine that meters each host-initiated callback against the API's instruction limits. */
+    /** Meters each host-initiated callback. */
     private inner class MeteredMachine(instance: Instance) :
         com.dylibso.chicory.runtime.InterpreterMachine(instance) {
 
@@ -78,11 +72,11 @@ internal class GadgetRuntime(
             return resultsFor(result)
         }
 
-        /** Chicory returns null for a function with no results; a non-null Kotlin return would NPE. */
+        /** Chicory returns null for a void function, which would NPE a non-null return. */
         private fun resultsFor(result: LongArray?): LongArray = result ?: LongArray(0)
     }
 
-    /** App-visible event: touch, button, timer, done, screen. Queued, drained in order. */
+    /** Events the app sees, queued and drained in order. */
     inner class EventPump {
         private val queue = ArrayDeque<Triple<Int, Int, Int>>()
         private val lock = Object()
@@ -132,24 +126,24 @@ internal class GadgetRuntime(
         thread.start()
     }
 
-    /** Stops the app after its current callback; runs on_stop(STOP_USER) and frees everything. */
+    /** Stops after the current callback and runs on_stop. */
     fun stop(reason: Int = Gadget.STOP_USER) {
         if (!stopping.compareAndSet(false, true)) return
         pump.stop(reason)
     }
 
-    /** Delivers the specified final event before on_stop, even when the queue is otherwise full. */
+    /** Delivers one final event before on_stop, even when the queue is full. */
     fun stopAfterEvent(reason: Int, type: Int, a: Int, b: Int) {
         if (!stopping.compareAndSet(false, true)) return
         pump.stopAfterEvent(type, a, b, reason)
     }
 
-    /** Queues on_event(type, a, b) for the app; dropped once stopping. */
+    /** Queues on_event. Dropped once the app is stopping. */
     fun postEvent(type: Int, a: Int, b: Int) {
         pump.offer(type, a, b)
     }
 
-    /** Queue a completion so its bytes are copied into Wasm memory on the runtime thread. */
+    /** Queues a completion so its bytes go into Wasm memory on the runtime thread. */
     fun completeOp(opId: Int, result: Int, bytes: ByteArray? = null): Boolean {
         pendingCompletions[opId] = Completion(result, bytes)
         if (pump.offerCompletion(Gadget.EV_DONE, opId, result)) return true
@@ -171,14 +165,14 @@ internal class GadgetRuntime(
         }
     }
 
-    /** Frame tick: called by the host on the UI thread while the screen is on and on_frame exists. */
+    /** Frame tick from the host. UI thread, screen on, on_frame exported. */
     fun onFrame() {
         if (!isRunning || stopping.get()) return
         info?.let { it.frames++ }
         pump.offer(GadgetRuntimeFrameSentinel, 0, 0)
     }
 
-    // ---- The runtime thread ----
+    // the runtime thread
 
     private class MeteredException(message: String) : ChicoryException(message)
 
@@ -193,7 +187,7 @@ internal class GadgetRuntime(
     private fun run() {
         val started = SystemClock.elapsedRealtime()
         val exports = try {
-            loadModule(started)
+            loadModule()
         } catch (refusal: Refusal) {
             deliverStopped(Gadget.STOP_USER, RunInfo.Exit(refusal.code, refusal.detail)); return
         } catch (error: Exception) {
@@ -202,7 +196,7 @@ internal class GadgetRuntime(
         }
         listener.onStarted(checkNotNull(info))
         var stopReason = -1
-        // The event loop: callbacks strictly one at a time, each metered.
+        // one callback at a time, each metered
         loop@ while (true) {
             val next = pump.waitNext(if (exports.frameRate > 0) 34L else 500L) ?: continue
             if (next.first == -1) { stopReason = next.second; break }
@@ -219,7 +213,7 @@ internal class GadgetRuntime(
             exports.onEvent?.let { call("on_event", it, longArrayOf(event.first.toLong(), event.second.toLong(), event.third.toLong())) }
             if (stopped) break
         }
-        // on_stop: state_save calls made here still run (the host keeps the pump alive for them).
+        // on_stop: state_save still runs here, the host keeps the pump alive
         exports.onStop?.let {
             try { call("on_stop", it, longArrayOf(if (stopReason == -1) Gadget.STOP_USER.toLong() else stopReason.toLong())) }
             catch (_: ChicoryException) {}
@@ -229,11 +223,11 @@ internal class GadgetRuntime(
 
     private var lastExit: RunInfo.Exit? = null
 
-    private fun loadModule(startedMs: Long): Exports {
+    private fun loadModule(): Exports {
         val bytes = app.module
         val parsed = ChicoryBridge.parse(bytes)
-        // One bounded linear memory within the app's budget; the budget is the whole footprint.
-        val budgetPages = api.limits.budgetBytes / 1024 / 32 // keep headroom for host-side bookkeeping
+        // one memory inside the app budget
+        val budgetPages = api.limits.budgetBytes / 1024 / 32 // headroom for host-side bookkeeping
         val declared = ChicoryBridge.memoryLimits(parsed)
         val initialPages = declared?.first ?: 1
         val maxPages = minOf(declared?.second ?: initialPages, budgetPages)
@@ -251,11 +245,11 @@ internal class GadgetRuntime(
             .withUnsafeExecutionListener { instruction, stack -> onInstruction(instruction, stack) }
             .build()
         instance = built
-        // A module may have no memory section; that is not an error, but there are no pages to measure.
+        // no memory section means nothing to measure, which is allowed
         val memKb = if (declared != null) built.memory().pages() * 64 else 0
-        info = RunInfo(app.name, bytes.size, SystemClock.elapsedRealtime() - startedMs, memKb)
+        info = RunInfo(app.name, bytes.size, memKb)
         val onStart = try { built.export("on_start") } catch (_: Exception) { throw Refusal.Invalid("on_start is not exported") }
-        // on_start (and module init) get the larger meter.
+        // on_start gets the larger meter
         meterLimitOverride = api.limits.instructionsStart
         try { onStart.apply() } catch (error: ChicoryException) {
             throw Refusal.Trapped("on_start: ${error.message ?: "trapped"}")
@@ -268,7 +262,7 @@ internal class GadgetRuntime(
         )
     }
 
-    /** Runs one callback under the instruction meter. Called only on the runtime thread. */
+    /** Runs one callback under the meter. Runtime thread only. */
     private fun call(what: String, fn: com.dylibso.chicory.runtime.ExportFunction, args: LongArray) {
         meterLimitOverride = 0
         try {
@@ -288,7 +282,7 @@ internal class GadgetRuntime(
         }
     }
 
-    // ---- Metering ----
+    // metering
 
     @Volatile var meterLimitOverride: Long = 0
     private val metered = ThreadLocal.withInitial<Meter> { Meter() }
@@ -301,7 +295,7 @@ internal class GadgetRuntime(
         var depth = 0
     }
 
-    /** The ExecutionListener hook: counts instructions, throws once the callback's budget is gone. */
+    /** Counts instructions and throws when the callback's budget is gone. */
     fun onInstruction(instruction: Instruction, stack: MStack) {
         val meter = currentMeter()
         if (meter.depth == 0) return // between callbacks

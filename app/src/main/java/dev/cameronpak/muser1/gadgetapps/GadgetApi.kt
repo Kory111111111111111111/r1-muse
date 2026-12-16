@@ -9,10 +9,10 @@ package dev.cameronpak.muser1.gadgetapps
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The gadget's machine-readable supported API: what a module may import and what the host offers. */
+/** The API this gadget advertises: importable functions and the limits around them. */
 internal class GadgetApi internal constructor(
     val version: String,
-    /** WAMR signature per function name, e.g. "ui_set" -> "(iii)i". */
+    /** WAMR signature per function, such as "ui_set" -> "(iii)i". */
     val functions: Map<String, String>,
     val limits: Limits,
     val icons: List<String>,
@@ -42,7 +42,7 @@ internal class GadgetApi internal constructor(
         val maxApps: Int,
     )
 
-    /** The JSON served through app.api: functions, limits and the constants apps use. */
+    /** The JSON behind app.api. */
     fun capabilitiesJson(): String {
         val out = JSONObject().put("api", version)
         out.put("functions", JSONObject().apply { functions.forEach { (name, sig) -> put(name, sig) } })
@@ -148,7 +148,7 @@ internal class GadgetApi internal constructor(
         }
     }
 
-    /** Parsed WAMR signature: parameter kinds ("i", "I", "f", "$", "*", "~") and result. */
+    /** Splits a WAMR signature into parameter kinds and the result. */
     fun parseSignature(name: String): Pair<CharArray, Char>? {
         val sig = functions[name] ?: return null
         val open = sig.indexOf('(')
@@ -160,7 +160,7 @@ internal class GadgetApi internal constructor(
     }
 
     companion object {
-        /** Pinned SDK API 1.3: the function table the gadget embeds and serves via app.api. */
+        /** Pinned SDK 1.3 function table, served through app.api. */
         val V1_3: GadgetApi = build()
 
         private fun build(): GadgetApi {
@@ -231,7 +231,7 @@ internal class GadgetApi internal constructor(
     }
 }
 
-/** The manifest every app carries in its gadget.manifest custom section. */
+/** The gadget.manifest section every app carries. */
 internal data class GadgetManifest(
     val api: String,
     val name: String,
@@ -247,7 +247,7 @@ internal data class GadgetManifest(
         .put("requires", JSONArray(requires)).put("uses", JSONArray(uses)).toString()
 }
 
-/** Why an app was refused or stopped, as app.run and app.status report. */
+/** Refusal and stop reasons reported by app.run and app.status. */
 internal sealed class Refusal(code: String, val detail: String) : RuntimeException(detail) {
     val code: String = code
     class Manifest(message: String) : Refusal("refused", message)
@@ -259,60 +259,60 @@ internal sealed class Refusal(code: String, val detail: String) : RuntimeExcepti
     class BadRequest(code: String, message: String) : Refusal(code, message)
 }
 
-/** Constants from gadget.h, values fixed by the pinned API revision. */
+/** Constants from gadget.h, fixed by the pinned API revision. */
 internal object Gadget {
-    // Events (on_event type).
+    // events
     const val EV_UI = 1; const val EV_BUTTON = 2; const val EV_KNOB = 3
     const val EV_TOUCH_DOWN = 4; const val EV_TOUCH_MOVE = 5; const val EV_TOUCH_UP = 6
     const val EV_GESTURE = 7; const val EV_TIMER = 8; const val EV_DONE = 9
     const val EV_CHAT = 10; const val EV_MUSE = 11; const val EV_DEV_DATA = 12
     const val EV_DEV_EVENT = 13; const val EV_SCREEN = 14; const val EV_CONNECTION = 15
 
-    // Errors.
+    // errors
     const val ERR_ARG = -1; const val ERR_HANDLE = -2; const val ERR_NO_MEMORY = -3
     const val ERR_LIMIT = -4; const val ERR_BUSY = -5; const val ERR_OFFLINE = -6
     const val ERR_DENIED = -7; const val ERR_UNSUPPORTED = -8; const val ERR_TOO_LARGE = -9
     const val ERR_NOT_FOUND = -10; const val ERR_TIMEOUT = -11; const val ERR_FAILED = -12
     const val UI_INVALID = Int.MIN_VALUE
 
-    // sys_info keys.
+    // sys_info keys
     const val INFO_API_VERSION = 1; const val INFO_SCREEN_WIDTH = 2; const val INFO_SCREEN_HEIGHT = 3
     const val INFO_ROUND = 4; const val INFO_SAFE_INSET = 5; const val INFO_TOUCH = 6
     const val INFO_BUTTONS = 7; const val INFO_KNOB = 8; const val INFO_MEM_BUDGET = 10
     const val INFO_MEM_USED = 11; const val INFO_CONNECTED = 12
 
-    // Stop reasons (on_stop).
+    // stop reasons
     const val STOP_USER = 1; const val STOP_REPLACED = 2; const val STOP_CALL = 3
     const val STOP_VIDEO = 4; const val STOP_EXIT = 5; const val STOP_UPDATE = 6
 
-    // Buttons.
+    // buttons
     const val BUTTON_PRIMARY = 1; const val BUTTON_SECONDARY = 2; const val BUTTON_UP = 3
     const val BUTTON_DOWN = 4; const val BUTTON_LEFT = 5; const val BUTTON_RIGHT = 6
     const val BUTTON_ENTER = 7; const val BUTTON_BACK = 8
     const val BTN_DOWN = 1; const val BTN_UP = 2; const val BTN_LONG = 3
 
-    // Gestures.
+    // gestures
     const val GESTURE_LEFT = 1; const val GESTURE_RIGHT = 2; const val GESTURE_UP = 3; const val GESTURE_DOWN = 4
 
-    // Muse mode.
+    // muse mode
     const val MUSE_IDLE = 0; const val MUSE_LISTENING = 1; const val MUSE_THINKING = 2
     const val MUSE_SPEAKING = 3; const val MUSE_ERROR = 4
 
-    // Chat events.
+    // chat events
     const val CHAT_MESSAGE = 1; const val CHAT_TEXT = 2; const val CHAT_DONE = 3
     const val CHAT_BUSY = 4; const val CHAT_CONNECTED = 5
     const val CHAT_INFO_ROLE = 1; const val CHAT_INFO_LENGTH = 2; const val CHAT_INFO_DONE = 3
     const val CHAT_INFO_TRUNCATED = 4
     const val ROLE_USER = 1; const val ROLE_MUSE = 2; const val ROLE_APP = 3
 
-    // UI object events (ui_on bits).
+    // ui_on bits
     const val UI_CLICKED = 1; const val UI_PRESSED = 2; const val UI_RELEASED = 4
     const val UI_LONG_PRESSED = 8; const val UI_VALUE_CHANGED = 16; const val UI_FOCUSED = 32
     const val UI_DEFOCUSED = 64; const val UI_READY = 128; const val UI_CANCEL = 256
     const val UI_SCROLL_END = 512; const val UI_ANIM_DONE = 1024
     const val UI_LOADED = 2048; const val UI_LOAD_FAILED = 4096
 
-    // Alignment.
+    // alignment
     const val ALIGN_DEFAULT = 0; const val ALIGN_TOP_LEFT = 1; const val ALIGN_TOP_MID = 2
     const val ALIGN_TOP_RIGHT = 3; const val ALIGN_BOTTOM_LEFT = 4; const val ALIGN_BOTTOM_MID = 5
     const val ALIGN_BOTTOM_RIGHT = 6; const val ALIGN_LEFT_MID = 7; const val ALIGN_RIGHT_MID = 8
@@ -320,25 +320,25 @@ internal object Gadget {
     const val ALIGN_OUT_TOP_LEFT = 10; const val ALIGN_OUT_BOTTOM_MID = 14; const val ALIGN_OUT_LEFT_MID = 17
     const val ALIGN_OUT_RIGHT_MID = 20
 
-    // Fonts.
+    // fonts
     const val FONT_DEFAULT = 0; const val FONT_14 = 1; const val FONT_16 = 2
     const val FONT_20 = 3; const val FONT_28 = 4; const val FONT_48 = 5
 
-    // Easing and animation flags.
+    // easing
     const val EASE_LINEAR = 0; const val EASE_IN = 1; const val EASE_OUT = 2
     const val EASE_IN_OUT = 3; const val EASE_OVERSHOOT = 4; const val EASE_BOUNCE = 5; const val EASE_STEP = 6
     const val ANIM_REPEAT = 256; const val ANIM_REVERSE = 512
 
     const val W_CHART_NONE = 0; const val W_CHART_LINE = 1; const val W_CHART_BAR = 2
 
-    // Widget types (ui_create type).
+    // widget types
     const val W_OBJ = 1; const val W_LABEL = 2; const val W_BUTTON = 3; const val W_IMAGE = 4
     const val W_LINE = 5; const val W_ARC = 6; const val W_BAR = 7; const val W_SLIDER = 8
     const val W_SWITCH = 9; const val W_CHECKBOX = 10; const val W_ROLLER = 11; const val W_DROPDOWN = 12
     const val W_TEXTAREA = 13; const val W_KEYBOARD = 14; const val W_SCALE = 15; const val W_SPINNER = 16
     const val W_CHART = 17; const val W_TABLE = 18; const val W_CANVAS = 19
 
-    // Properties (ui_set/ui_get prop). Object-level.
+    // object properties
     const val P_X = 1; const val P_Y = 2; const val P_WIDTH = 3; const val P_HEIGHT = 4
     const val P_MIN_WIDTH = 5; const val P_MAX_WIDTH = 6; const val P_MIN_HEIGHT = 7; const val P_MAX_HEIGHT = 8
     const val P_ALIGN = 9; const val P_HIDDEN = 10; const val P_CLICKABLE = 11; const val P_SCROLLABLE = 12
@@ -349,7 +349,7 @@ internal object Gadget {
     const val P_LAYOUT = 26; const val P_FLEX_FLOW = 27; const val P_FLEX_MAIN_PLACE = 28
     const val P_FLEX_CROSS_PLACE = 29; const val P_FLEX_TRACK_PLACE = 30; const val P_FLEX_GROW = 31
 
-    // Style properties.
+    // style properties
     const val P_BG_COLOR = 100; const val P_BG_OPA = 101; const val P_BG_GRAD_COLOR = 102
     const val P_BG_GRAD_DIR = 103; const val P_BORDER_COLOR = 104; const val P_BORDER_WIDTH = 105
     const val P_BORDER_OPA = 106; const val P_BORDER_SIDE = 107; const val P_OUTLINE_COLOR = 108
@@ -369,7 +369,7 @@ internal object Gadget {
     const val P_TRANSFORM_PIVOT_Y = 149; const val P_TRANSLATE_X = 150; const val P_TRANSLATE_Y = 151
     const val P_LENGTH = 152; const val P_CLIP_CORNER = 153; const val P_ANIM_DURATION = 154
 
-    // Widget-specific properties.
+    // widget properties
     const val P_TEXT = 200; const val P_LONG_MODE = 201; const val P_VALUE = 202
     const val P_MIN_VALUE = 203; const val P_MAX_VALUE = 204; const val P_START_VALUE = 205
     const val P_BAR_MODE = 206; const val P_ORIENTATION = 207; const val P_ARC_MODE = 208
@@ -386,20 +386,20 @@ internal object Gadget {
     const val P_ROW_COUNT = 239; const val P_COLUMN_COUNT = 240; const val P_IMAGE_SCALE = 241
     const val P_OFFSET_X = 242; const val P_OFFSET_Y = 243; const val P_INNER_ALIGN = 244; const val P_Y_INVERT = 245
 
-    // Parts and states (ui_style selector).
+    // parts and states
     const val PART_MAIN = 0; const val PART_SCROLLBAR = 256; const val PART_INDICATOR = 512
     const val PART_KNOB = 768; const val PART_SELECTED = 1024; const val PART_ITEMS = 1280
     const val PART_CURSOR = 1536
     const val STATE_DEFAULT = 0; const val STATE_CHECKED = 1; const val STATE_FOCUSED = 2
     const val STATE_PRESSED = 4; const val STATE_DISABLED = 8; const val STATE_EDITED = 16
 
-    // Special coordinate values.
+    // coordinates
     const val SIZE_CONTENT = 0x2FFFFFFF
     const val PCT_BASE = 0x20000000
     const val RADIUS_CIRCLE = 0x7FFF
     const val OPA_TRANSP = 0; const val OPA_COVER = 255
 
-    // Scroll directions, long modes, gradient directions and other enums the examples touch.
+    // directions, long modes, gradients
     const val DIR_NONE = 0; const val DIR_LEFT = 1; const val DIR_RIGHT = 2; const val DIR_TOP = 4
     const val DIR_BOTTOM = 8; const val DIR_HOR = 3; const val DIR_VER = 12; const val DIR_ALL = 15
     const val LONG_WRAP = 0; const val LONG_DOTS = 1; const val LONG_SCROLL = 2
@@ -417,7 +417,7 @@ internal object Gadget {
     fun pct(percent: Int) = PCT_BASE + percent
 }
 
-/** The manifest's launcher colour as the palette's ARGB, for the launcher's disc. */
+/** Launcher colour name as ARGB. */
 internal fun launcherColor(name: String?): Int = when (name) {
     "red" -> 0xC05A50; "orange" -> 0xC98243; "yellow" -> 0xC7A252; "green" -> 0x5FA87D
     "mint" -> 0x7FB896; "teal" -> 0x5FA8A0; "blue" -> 0x5E7FA6; "indigo" -> 0x66729E

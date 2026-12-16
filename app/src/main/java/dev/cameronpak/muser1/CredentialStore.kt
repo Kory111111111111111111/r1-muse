@@ -13,7 +13,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** All tokens stay in app-private, non-backed-up storage, encrypted by Android Keystore. */
+/** Tokens live in app-private, non-backed-up storage, encrypted by Android Keystore. */
 class CredentialStore(private val context: Context) {
     private val state = AtomicFile(File(context.noBackupFilesDir, "credentials.enc"))
     private val preferences = context.getSharedPreferences("identity", Context.MODE_PRIVATE)
@@ -57,12 +57,12 @@ class CredentialStore(private val context: Context) {
         } catch (error: Exception) { state.failWrite(output); throw error }
     }
 
-    /** USB provisioning input is never baked into the APK. Delete it immediately after import. */
+    /** USB provisioning input never ships in the APK. Delete the file right after import. */
     @Synchronized fun importPendingToken() {
         val pending = File(context.filesDir, "pending-sdk-token")
         if (!pending.exists()) return
         try {
-            require(pending.length() in 1..16384) // size before read: a planted huge file must not OOM the start-up path
+            require(pending.length() in 1..16384) // check the size first, so a planted huge file cannot OOM start-up
             val token = pending.readText().trim()
             require(token.isNotBlank() && token.length <= 16384)
             write(read().put("sdk_token", token))
@@ -78,7 +78,7 @@ class CredentialStore(private val context: Context) {
             require(pending.length() in 1..32768)
             val input = JSONObject(pending.readText())
             val current = read()
-            // Voice-only updates reuse the key on-device; never export it over USB.
+            // A voice-only update reuses the key on the device. Never export it over USB.
             val apiKey = if (input.has("api_key")) input.getString("api_key").trim()
                 else current.getJSONObject("elevenlabs").getString("api_key")
             val voiceId = input.getString("voice_id").trim()

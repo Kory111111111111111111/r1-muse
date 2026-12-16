@@ -5,8 +5,8 @@ import org.junit.Test
 
 /**
  * Runs the unmodified upstream greeting and stopwatch fixtures through the real interpreter with
- * host functions bound, verifying startup output, timers, touch responses — and that a
- * nonterminating module is cut off by the instruction meter, the sandbox's core guarantee.
+ * host functions bound. Checks startup output, timers and touch responses, and that the
+ * instruction meter cuts off a module that never ends.
  */
 class GadgetRuntimeHostTest {
     private fun fixture(name: String): ByteArray =

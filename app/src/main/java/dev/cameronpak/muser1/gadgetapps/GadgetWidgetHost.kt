@@ -9,13 +9,11 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.text.Editable
-import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.AnimationUtils
 import android.view.animation.BounceInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.Interpolator
@@ -28,19 +26,15 @@ import android.widget.FrameLayout
 import android.widget.TextView
 
 /**
- * The Android-backed host for the gadget app widget API: handles, widgets, properties, styles,
- * animations, alignment and the events the app asks for with ui_on. Everything runs on the UI
- * thread; the runtime thread reaches it through [GadgetHost.post].
- *
- * Object pixels and shadow/radius/dash values are clamped like the upstream firmware's
- * (4096 object pixels, 64 px effects). Handles are positive; UI_ROOT is 1.
+ * Widget, style and canvas side of the gadget API. Runs on the UI thread; the runtime thread
+ * reaches it through [GadgetHost.post]. Pixel and effect values are clamped the way the firmware
+ * clamps them (4096 object pixels, 64 px effects). Handles are positive and UI_ROOT is 1.
  */
 internal class GadgetWidgetHost(
     private val context: Context,
     private val width: Int,
     private val height: Int,
     private val round: Boolean,
-    private val safeInset: Int,
     private val budget: GadgetBudget,
     private val dispatch: (type: Int, a: Int, b: Int) -> Unit,
 ) {
@@ -54,13 +48,11 @@ internal class GadgetWidgetHost(
     val view: ViewGroup = AppRoot(context).apply { clipChildren = false }
 
     private inner class AppRoot(context: Context) : FrameLayout(context) {
-        // The gadget screen is the app's whole canvas: opaque black, as on the upstream gadget, so the
-        // home screen does not show through an app that paints no background of its own.
+        // Black behind the app, as on the device: an app that paints nothing still covers home.
         init { setBackgroundColor(android.graphics.Color.BLACK) }
-        override fun onDraw(canvas: Canvas) { /* children draw themselves */ }
     }
 
-    // ---- Objects ----
+    // objects
 
     private inner class Widget(
         val handle: Int,
@@ -69,7 +61,7 @@ internal class GadgetWidgetHost(
     ) {
         val view: View = makeView(kind)
         val style = Style(kindOfMain = true)
-        val partStyles = HashMap<Int, Style>() // selector (PART | STATE) -> style
+        val partStyles = HashMap<Int, Style>() // selector (PART | STATE) to style
         var align = Gadget.ALIGN_DEFAULT
         var dx = 0
         var dy = 0
@@ -78,8 +70,6 @@ internal class GadgetWidgetHost(
         var options = listOf<String>()
         var selected = 0
         var longMode = Gadget.LONG_WRAP
-        var imageBytes: ByteArray? = null
-        var imageBitmap: android.graphics.Bitmap? = null
         var linePoints: FloatArray = FloatArray(0)
         var yInvert = false
         var fittedFont = 0
@@ -89,7 +79,7 @@ internal class GadgetWidgetHost(
         fun mainStyleFor(selector: Int): Style = partStyles.getOrPut(selector) { Style(false) }
     }
 
-    // The Style clamp table has no entry for property 110 (outline has no opacity in the API).
+    // property 110 has no entry: outline has no opacity in the API
     private inner class Style(val kindOfMain: Boolean) {
         val values = HashMap<Int, Int>()
         operator fun get(prop: Int): Int? = values[prop]
@@ -281,7 +271,7 @@ internal class GadgetWidgetHost(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> dragging = true
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-                    // Angle from 12 o'clock, clockwise.
+                    // angle clockwise from 12 o'clock
                     var angle = Math.toDegrees(Math.atan2(dx.toDouble(), -dy.toDouble()))
                     if (angle < 0) angle += 360.0
                     val rel = ((angle - 270f + wholeRotation + 360) % 360) / ((bgEnd - bgStart).coerceAtLeast(1f))
@@ -325,7 +315,6 @@ internal class GadgetWidgetHost(
 
     private open class TextAreaView(context: Context) : EditText(context) {
         var onValue: (() -> Unit)? = null
-        var onReady: (() -> Unit)? = null
         init {
             background = null
             setSingleLine(false)
@@ -411,7 +400,7 @@ internal class GadgetWidgetHost(
         }
     }
 
-    // ---- handle/property plumbing ----
+    // handles and properties
 
     private fun widget(handle: Int): Widget? = objects[handle]
     private fun rootWidget(): Widget = roots.values.first()
@@ -461,13 +450,13 @@ internal class GadgetWidgetHost(
 
     fun childCount(handle: Int): Int = widget(handle)?.children?.size ?: Gadget.UI_INVALID
 
-    // ---- Properties ----
+    // properties
 
     fun set(handle: Int, prop: Int, value: Int): Int {
         val widget = widget(handle) ?: return Gadget.ERR_HANDLE
         budget.chargeWrite()
         if (prop >= 100 && prop < 200 || prop >= 200 && prop != Gadget.P_TEXT) {
-            // Style properties set through ui_set apply to the main part in the default state.
+            // style props from ui_set go to the main part, default state
             if (isStyleProp(prop)) {
                 widget.style[prop] = value
                 styleWidget(widget, widget.style)
@@ -583,11 +572,7 @@ internal class GadgetWidgetHost(
         }
     }
 
-    private fun hasTextProp(widget: Widget, prop: Int): Boolean =
-        widget.kind in setOf(Gadget.W_LABEL, Gadget.W_BUTTON, Gadget.W_CHECKBOX, Gadget.W_DROPDOWN, Gadget.W_TEXTAREA) && prop == Gadget.P_TEXT ||
-            widget.kind in setOf(Gadget.W_ROLLER, Gadget.W_DROPDOWN) && prop == Gadget.P_OPTIONS
-
-    // ---- ui_on / events ----
+    // events
 
     fun on(handle: Int, events: Int): Int {
         val widget = widget(handle) ?: return Gadget.ERR_HANDLE
@@ -613,9 +598,9 @@ internal class GadgetWidgetHost(
         }
     }
 
-    // ---- Touch from the root ----
+    // touch
 
-    /** Touches on the root or a non-clickable object: EV_TOUCH_DOWN/MOVE/UP and gestures. */
+    /** Touches on the root or a non-clickable object become touch events. */
     fun onTouch(event: MotionEvent): Boolean {
         ensureRoot()
         when (event.actionMasked) {
@@ -624,7 +609,7 @@ internal class GadgetWidgetHost(
             MotionEvent.ACTION_UP -> dispatch(Gadget.EV_TOUCH_UP, event.x.toInt().coerceIn(0, width - 1), event.y.toInt().coerceIn(0, height - 1))
             MotionEvent.ACTION_CANCEL -> dispatch(Gadget.EV_TOUCH_UP, event.x.toInt().coerceIn(0, width - 1), event.y.toInt().coerceIn(0, height - 1))
         }
-        // Views under the touch still receive their own events: the app's clickable widgets win.
+        // Views under the touch still get their own events. Clickables win.
         return false
     }
 
@@ -632,13 +617,13 @@ internal class GadgetWidgetHost(
         dispatch(Gadget.EV_GESTURE, direction, 0)
     }
 
-    // ---- Buttons ----
+    // buttons
 
     fun onButton(button: Int, state: Int) {
         dispatch(Gadget.EV_BUTTON, button, state)
     }
 
-    // ---- Alignment and layout ----
+    // layout
 
     private fun parentWidth(widget: Widget) = (widget.parent?.view?.width ?: width).coerceAtLeast(1)
     private fun parentHeight(widget: Widget) = (widget.parent?.view?.height ?: height).coerceAtLeast(1)
@@ -682,13 +667,13 @@ internal class GadgetWidgetHost(
         val parentView = parent.view as? ViewGroup ?: return
         if (index < 0) parentView.bringChildToFront(widget.view)
         else {
-            // Android draws in child order; rebuild it.
+            // draw order is child order, so rebuild it
             parentView.removeView(widget.view)
             parentView.addView(widget.view, index.coerceIn(0, parentView.childCount))
         }
     }
 
-    // ---- styles ----
+    // styles
 
     private fun isStyleProp(prop: Int): Boolean = prop in 100..154
 
@@ -722,7 +707,7 @@ internal class GadgetWidgetHost(
         return 0
     }
 
-    /** The cv_* drawing calls, dispatched on the UI thread. `text` carries cv_text's string. */
+    /** The cv_* calls. [text] carries the string for cv_text. */
     fun canvasCall(handle: Int, name: String, args: LongArray, text: String) {
         val canvasView = canvasView(handle) ?: return
         canvasView.post {
@@ -742,7 +727,7 @@ internal class GadgetWidgetHost(
                     canvas.drawRoundRect(args[1].toInt().toFloat(), args[2].toInt().toFloat(),
                         (args[1].toInt() + args[3].toInt()).toFloat(), (args[2].toInt() + args[4].toInt()).toFloat(), radius, radius, fill)
                 }
-                "cv_rect_style" -> { /* style-driven rect: answered with a plain fill below once styles carry gradients */ }
+                "cv_rect_style" -> { /* plain fill for now; gradients later */ }
                 "cv_border" -> {
                     fill.style = Paint.Style.STROKE
                     fill.strokeWidth = args[6].toInt().toFloat()
@@ -785,7 +770,7 @@ internal class GadgetWidgetHost(
                     }
                     canvas.drawText(text, args[1].toInt().toFloat(), args[2].toInt().toFloat() + textPaint.textSize, textPaint)
                 }
-                "cv_pixels" -> { /* raw pixel push: not offered on this build */ }
+                "cv_pixels" -> { /* not offered on this build */ }
             }
             canvasView.invalidate()
         }
@@ -881,7 +866,6 @@ internal class GadgetWidgetHost(
         (style[Gadget.P_TRANSLATE_Y] ?: 0).let { v.translationY = px(it).toFloat() }
     }
 
-    private fun mainPartStyle(widget: Widget): Style = widget.mainStyleFor(Gadget.PART_MAIN)
     private fun indicatorStyle(widget: Widget): Style = widget.mainStyleFor(Gadget.PART_INDICATOR)
     private fun knobStyle(widget: Widget): Style = widget.mainStyleFor(Gadget.PART_KNOB)
 
@@ -896,7 +880,7 @@ internal class GadgetWidgetHost(
             else -> 14f
         }
         view.textSize = size
-        // FONT_48 is digits-only in LVGL; Android falls back gracefully, so any typeface works.
+        // FONT_48 is digits-only in LVGL. Android falls back, so any typeface works.
         view.typeface = MuseAppsFonts.face(context, font)
         view.invalidate()
     }
@@ -906,7 +890,7 @@ internal class GadgetWidgetHost(
     private fun applyAlpha(color: Int, alpha: Int): Int = Color.argb(
         alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 
-    // ---- values ----
+    // values
 
     private fun setChecked(widget: Widget, value: Boolean) {
         (widget.view as? SwitchView)?.checked = value
@@ -968,7 +952,7 @@ internal class GadgetWidgetHost(
         else -> null
     }
 
-    // ---- alignment helpers ----
+    // alignment
 
     fun align(handle: Int, align: Int, dx: Int, dy: Int): Int {
         val widget = widget(handle) ?: return Gadget.ERR_HANDLE
@@ -982,7 +966,7 @@ internal class GadgetWidgetHost(
     fun alignTo(handle: Int, base: Int, align: Int, dx: Int, dy: Int): Int {
         val widget = widget(handle) ?: return Gadget.ERR_HANDLE
         val baseWidget = if (base == 1) rootWidget() else widget(base) ?: return Gadget.ERR_HANDLE
-        // One-time placement relative to base, expressed as a parent-relative offset.
+        // placed once, as an offset from the parent
         val bx = baseWidget.view.translationX.toInt()
         val by = baseWidget.view.translationY.toInt()
         val bw = baseWidget.view.width; val bh = baseWidget.view.height
@@ -1019,7 +1003,7 @@ internal class GadgetWidgetHost(
         return 0
     }
 
-    // ---- text measuring and fitting ----
+    // text
 
     fun textWidth(font: Int, text: String): Int {
         val paint = Paint()
@@ -1085,7 +1069,7 @@ internal class GadgetWidgetHost(
         paint.typeface = MuseAppsFonts.face(context, font)
     }
 
-    // ---- animation ----
+    // animation
 
     fun animate(handle: Int, prop: Int, to: Int, ms: Int, easing: Int): Int {
         val widget = widget(handle) ?: return Gadget.ERR_HANDLE
@@ -1097,7 +1081,7 @@ internal class GadgetWidgetHost(
             Gadget.EASE_IN_OUT -> AccelerateDecelerateInterpolator()
             Gadget.EASE_OVERSHOOT -> OvershootInterpolator(1.2f)
             Gadget.EASE_BOUNCE -> BounceInterpolator()
-            Gadget.EASE_STEP -> LinearInterpolator() // steps at the end approximated linearly
+            Gadget.EASE_STEP -> LinearInterpolator() // approximated linearly
             else -> LinearInterpolator()
         }
         val from: Float
@@ -1107,7 +1091,7 @@ internal class GadgetWidgetHost(
             Gadget.P_TRANSLATE_Y, Gadget.P_Y -> { from = v.translationY; ViewProps.TRANSLATION_Y }
             Gadget.P_ROTATION -> { from = v.rotation; ViewProps.ROTATION }
             else -> {
-                // Value-like properties animate through a callback.
+                // value props animate through a callback
                 from = (readValue(widget) ?: 0).toFloat()
                 v.animate().setDuration(duration).setInterpolator(interpolator)
                 val range = ((readMax(widget) ?: 100) - (readMin(widget) ?: 0)).coerceAtLeast(1)
@@ -1182,12 +1166,12 @@ internal class GadgetWidgetHost(
         }
     }
 
-    // ---- canvas ----
+    // canvas
 
     private fun canvasView(handle: Int): CanvasView? = widget(handle)?.view as? CanvasView
 
-    // ---- keyboard / textareas ----
-    // Textareas take direct input on this touch screen.
+    // keyboard
+    // textareas take direct input here
 
     companion object {
         private val SUPPORTED_WIDGETS = setOf(
@@ -1200,7 +1184,7 @@ internal class GadgetWidgetHost(
     }
 }
 
-/** The Montserrat stand-ins the pinned SDK ships, sized per FONT_. */
+/** Typeface stand-ins for the SDK fonts. */
 internal object MuseAppsFonts {
     fun face(context: Context, font: Int): Typeface = when (font) {
         Gadget.FONT_48 -> Typeface.create("sans-serif", Typeface.NORMAL)
@@ -1210,7 +1194,7 @@ internal object MuseAppsFonts {
     }
 }
 
-/** Per-app budget accounting shared by the widget host and the store. */
+/** Per-app budget, shared with the store. */
 internal class GadgetBudget(private val limitBytes: Int) {
     private var used = 0
     var objects = 0; private set
@@ -1222,7 +1206,5 @@ internal class GadgetBudget(private val limitBytes: Int) {
     fun chargeStyle() { used += 64; styles++ }
     fun chargeWrite() { used += 4 }
     fun chargeBytes(n: Int) { used += n }
-    fun chargeImage(pixels: Int) { used += pixels * 2 } // RGB565
     fun hasBytes(n: Int) = used + n <= limitBytes
-    fun releaseAll() { used = 0; objects = 0; styles = 0 }
 }

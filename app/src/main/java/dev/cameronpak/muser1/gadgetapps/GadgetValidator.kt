@@ -4,14 +4,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Validates a gadget app module before it runs: the envelope manifest, the API version, the
- * name, its requires/uses against this gadget, and structural checks the upstream gadget makes
- * (only `gadget` imports, known names and signatures, on_start exported, no start entry point,
- * within the size limit). Rejects before any host callback can run.
+ * Checks a module before it runs: the manifest, the API version, the name, what it requires and
+ * uses, and the imports and exports the firmware insists on.
  */
 internal object GadgetValidator {
 
-    /** The board this gadget offers to apps, used to check manifest `requires`. */
+    /** What apps may assume about this board, checked against `requires`. */
     data class Board(
         val width: Int,
         val height: Int,
@@ -28,11 +26,11 @@ internal object GadgetValidator {
         val parts = api.split('.').mapNotNull { it.toIntOrNull() }
         val host = apiVersion.split('.').mapNotNull { it.toIntOrNull() }
         if (parts.size != 2 || host.size != 2) return false
-        // Same major, and the host serves at least the minor version the app was written for.
+        // same major, and the host minor is at least the app's
         return parts[0] == host[0] && parts[1] <= host[1]
     }
 
-    /** @return the validated manifest, or a [Refusal] describing why the gadget refuses it. */
+    /** Returns the manifest, or the [Refusal] that stopped it. */
     fun validate(
         module: ByteArray,
         api: GadgetApi = GadgetApi.V1_3,
@@ -62,7 +60,7 @@ internal object GadgetValidator {
             if (checkFeature(used, board) == null) continue
             return Result.Error(Refusal.Manifest("uses unknown feature or permission: $used"))
         }
-        // Structural checks over the whole module: imports, exports, entry points, size.
+        // imports, exports, entry points, size
         if (module.size > api.limits.moduleBytes) {
             return Result.Error(Refusal.Fetch("module is ${module.size} bytes; the limit is ${api.limits.moduleBytes}"))
         }
@@ -87,7 +85,7 @@ internal object GadgetValidator {
         return Result.Ok(manifest, structure)
     }
 
-    /** Parse the manifest JSON with the charset and size rules the gadget applies. */
+    /** Parses the manifest with the size rule the gadget applies. */
     fun parseManifest(raw: ByteArray): GadgetManifest? = parseManifest(raw.toString(Charsets.UTF_8))
 
     fun parseManifest(raw: String): GadgetManifest? {
@@ -115,7 +113,7 @@ internal object GadgetValidator {
         return null
     }
 
-    /** Null when the feature exists on this board, else a reason. */
+    /** Null when the board has it, else the reason. */
     private fun checkFeature(feature: String, board: Board): String? = when (feature) {
         "touch" -> if (board.touch) null else "no touch screen"
         "round" -> if (board.round) null else "the screen is not round"
@@ -148,13 +146,9 @@ internal class ModuleStructure private constructor(
     val memoryMaxPages: Int,
 ) {
     companion object {
-        /** Pages per linear memory page (64 KiB); the budget bounds the app's whole footprint. */
-        const val WASM_PAGE = 65536
+        /** Bytes per Wasm page. */
 
-        /**
-         * Parses the module and checks every function import against the pinned API's
-         * signatures. Null when the bytes are not a WebAssembly module at all.
-         */
+        /** Parses the module and checks each import signature. Null when the bytes are not wasm. */
         fun inspect(module: ByteArray, api: GadgetApi): ModuleStructure? {
             return try {
                 val parsed = ChicoryBridge.parse(module)
@@ -195,12 +189,12 @@ internal class ModuleStructure private constructor(
     }
 }
 
-/** The thin seam over the WebAssembly parser, so JVM tests and the Android runtime share one path. */
+/** Thin seam over the parser, shared by JVM tests and the device. */
 internal object ChicoryBridge {
     fun parse(module: ByteArray): com.dylibso.chicory.wasm.WasmModule =
         com.dylibso.chicory.wasm.Parser.parse(module)
 
-    /** The function type at [typeIndex] as wasm letters: params and result ("ii" to "i"). */
+    /** Function type at [typeIndex] as wasm letters. */
     fun signature(module: com.dylibso.chicory.wasm.WasmModule, typeIndex: Int): Pair<CharArray, CharArray>? {
         val types = module.typeSection().types()
         if (typeIndex < 0 || typeIndex >= types.size) return null
@@ -212,16 +206,15 @@ internal object ChicoryBridge {
                 v == com.dylibso.chicory.wasm.types.ValType.I64 -> 'I'
                 v == com.dylibso.chicory.wasm.types.ValType.F32 -> 'f'
                 v == com.dylibso.chicory.wasm.types.ValType.F64 -> 'F'
-                else -> 'r' // any reference type; the pinned API has none, so this never matches
+                else -> 'r' // reference types; the pinned API has none
             }
         }
         return letters(type.params()) to letters(type.returns())
     }
 
     /**
-     * WAMR-style letters against parser letters. The API's '$' (NUL-terminated string) and '*'
-     * (buffer) parameters are plain i32 pointers at the binary level, as the fixture's clang
-     * output shows; '~' (buffer length) is an i32 too. 'v' (no result) matches an empty return.
+     * WAMR letters against parser letters. '$', '*' and '~' are i32 at the binary level, so they
+     * match 'i'. 'v' means no result and matches an empty return.
      */
     fun signaturesMatch(expected: Pair<CharArray, Char>, actual: Pair<CharArray, CharArray>): Boolean {
         val (expectedParams, expectedResult) = expected
@@ -231,7 +224,7 @@ internal object ChicoryBridge {
             val want = expectedParams[i]
             val got = actualParams[i]
             val ok = when (want) {
-                '$', '*', '~' -> got == 'i' // pointers and lengths are i32 in the C ABI
+                '$', '*', '~' -> got == 'i' // pointers and lengths are i32
                 else -> want == got
             }
             if (!ok) return false
@@ -243,9 +236,8 @@ internal object ChicoryBridge {
     }
 
     /**
-     * The host functions the gadget registers: one per advertised API function, with the exact
-     * Wasm type the API declares, so a module built against the SDK links unchanged. The API's
-     * '$', '*' and '~' parameters are i32, and 'v' is no result at all (not an i32).
+     * One host function per advertised API function, typed as the API declares it, so a module
+     * built against the SDK links unchanged.
      */
     fun hostFunctions(
         api: GadgetApi,
@@ -255,7 +247,7 @@ internal object ChicoryBridge {
         com.dylibso.chicory.runtime.HostFunction("gadget", name, importType(signature), handler(name))
     }
 
-    /** The Wasm function type for one WAMR signature. */
+    /** Wasm type for one WAMR signature. */
     fun importType(signature: Pair<CharArray, Char>): com.dylibso.chicory.wasm.types.FunctionType {
         val (params, result) = signature
         return com.dylibso.chicory.wasm.types.FunctionType.of(
@@ -280,7 +272,7 @@ internal object ChicoryBridge {
         }
 
     fun hasStartSection(module: com.dylibso.chicory.wasm.WasmModule): Boolean = module.startSection().isPresent
-    /** (initial, max) memory pages from the module's own memory section, else null. */
+    /** Memory pages from the module's own section, or null. */
     fun memoryLimits(module: com.dylibso.chicory.wasm.WasmModule): Pair<Int, Int>? {
         val section = module.memorySection().orElse(null)
             ?: return null

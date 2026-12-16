@@ -32,6 +32,5 @@ internal class FunModes(context: Context) {
     var mission: Int
         get()=prefs.getInt("mission",0).coerceIn(0,4)
         set(value){prefs.edit().putInt("mission",value.coerceIn(0,4)).apply()}
-    val targets=listOf("a red object","a round object","a plant","a book","a striped object")
     val scenarios=listOf("ordering at a cafe","asking for directions while traveling","a friendly everyday conversation")
 }

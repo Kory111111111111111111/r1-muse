@@ -16,8 +16,8 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * Local addition: the Charm's ringing card for an alarm or timer: an orange card with the name in small
- * capitals, the time in large figures, a stop button and a Snooze pill. It shakes in bursts while it rings.
+ * The ringing card for an alarm or timer: name in small capitals, time in large figures,
+ * Stop and Snooze. It shakes in bursts while it rings.
  */
 @SuppressLint("ViewConstructor")
 internal class AlarmCard(context: Context, private val onStop: () -> Unit, private val onSnooze: () -> Unit) : View(context) {
@@ -54,18 +54,31 @@ internal class AlarmCard(context: Context, private val onStop: () -> Unit, priva
         c.restore()
         postInvalidateOnAnimation()
     }
+    private var downTarget = 0 // 1 stop, 2 snooze
+    private fun hitButton(x: Float, y: Float): Int =
+        if (y > stop.top - dp(16f) && y < stop.bottom + dp(16f)) {
+            if (x < (stop.right + snooze.left) / 2f) 1 else 2
+        } else 0
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_UP) {
-            if (e.y > stop.top - dp(16f) && e.y < stop.bottom + dp(16f)) { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); if (e.x < (stop.right + snooze.left) / 2) onStop() else onSnooze() }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> downTarget = hitButton(e.x, e.y)
+            MotionEvent.ACTION_UP -> {
+                val target = downTarget; downTarget = 0
+                if (target != 0 && hitButton(e.x, e.y) == target) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (target == 1) onStop() else onSnooze()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> downTarget = 0
         }
         return true
     }
 }
 
 /**
- * Local addition: the Charm's theme page: colours on a ring around two sample bubbles. The first dot follows the
- * Muse's own colour; the others fix a colour for bubbles, buttons and marks across the device.
+ * Theme page: colours on a ring around two sample bubbles. The first dot follows the Muse's
+ * own colour, the others set a fixed colour for bubbles, buttons and marks.
  */
 @SuppressLint("ViewConstructor")
 internal class ThemePicker(context: Context, private val own: Int, private var chosen: Int?, private val onDone: (Int?) -> Unit) : View(context) {
@@ -73,17 +86,28 @@ internal class ThemePicker(context: Context, private val own: Int, private var c
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private fun dp(v: Float) = v * resources.displayMetrics.density
     private val hues = floatArrayOf(350f, 20f, 40f, 75f, 130f, 165f, 195f, 215f, 255f, 285f, 320f)
+    val selectedColor: Int? get() = chosen
     private fun colour(i: Int): Int = if (i == 0) own else Color.HSVToColor(floatArrayOf(hues[i - 1], .72f, 1f))
     private val current get() = chosen ?: own
     private fun spot(i: Int): FloatArray { val a = -PI / 2 + i * 2 * PI / (hues.size + 1); val r = width * .37f
         return floatArrayOf(width / 2f + (cos(a) * r).toFloat(), height * .53f + (sin(a) * r).toFloat()) }
+    private fun backBox() = RectF(dp(12f), dp(10f), dp(60f), dp(58f))
+    private var downSpot = -2 // -1 back, 0..hues.size swatches
     init { defaultFocusHighlightEnabled = false }
     override fun onDraw(c: Canvas) {
         c.drawColor(MuseTheme.background)
+        val back = backBox()
+        p.style = Paint.Style.FILL
+        p.color = if (downSpot == -1) MuseTheme.mix(MuseTheme.panel, MuseTheme.ink, MuseTheme.State.PRESSED) else MuseTheme.panel
+        c.drawCircle(back.centerX(), back.centerY(), back.width() / 2f, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = dp(1f); p.color = MuseTheme.panelStroke
+        c.drawCircle(back.centerX(), back.centerY(), back.width() / 2f, p)
+        p.strokeWidth = dp(2.4f); p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND; p.color = MuseTheme.ink
+        c.drawLine(back.centerX() + dp(3f), back.centerY() - dp(7f), back.centerX() - dp(4f), back.centerY(), p)
+        c.drawLine(back.centerX() - dp(4f), back.centerY(), back.centerX() + dp(3f), back.centerY() + dp(7f), p)
+        p.style = Paint.Style.FILL
         text.typeface = MuseTheme.mono; text.letterSpacing = .2f; text.textSize = dp(15f); text.color = MuseTheme.ink; text.isFakeBoldText = true
-        c.drawText("THEME", width / 2f, dp(46f), text); text.letterSpacing = 0f; text.isFakeBoldText = false
-        p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.strokeCap = Paint.Cap.ROUND; p.color = MuseTheme.ink
-        c.drawLine(dp(38f), dp(30f), dp(28f), dp(40f), p); c.drawLine(dp(28f), dp(40f), dp(38f), dp(50f), p); p.style = Paint.Style.FILL
+        c.drawText("THEME", width / 2f, back.centerY() + dp(5f), text); text.letterSpacing = 0f; text.isFakeBoldText = false
         val hsv = FloatArray(3).also { Color.colorToHSV(current, it) }
         val cx = width / 2f; val cy = height * .53f
         p.color = Color.HSVToColor(floatArrayOf(hsv[0], .2f, 1f)); c.drawRoundRect(cx - dp(74f), cy - dp(46f), cx + dp(74f), cy - dp(6f), dp(20f), dp(20f), p)
@@ -91,9 +115,13 @@ internal class ThemePicker(context: Context, private val own: Int, private var c
         for (i in 0..hues.size) { val s = spot(i); val picked = if (i == 0) chosen == null else chosen == colour(i)
             p.color = colour(i); c.drawCircle(s[0], s[1], dp(if (picked) 17f else 12f), p)
             if (picked) { p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.color = MuseTheme.ink; c.drawCircle(s[0], s[1], dp(22f), p); p.style = Paint.Style.FILL }
-            if (i == 0) { p.color = Color.argb(200, 0, 0, 0); c.drawCircle(s[0], s[1], dp(4f), p) } }
+            if (i == 0) {
+                p.color = Color.argb(200, 0, 0, 0); c.drawCircle(s[0], s[1], dp(4f), p)
+                text.typeface = MuseTheme.mono; text.textSize = dp(10f); text.letterSpacing = .16f; text.color = MuseTheme.inkMuted
+                c.drawText("AUTO", s[0], s[1] - dp(26f), text); text.letterSpacing = 0f
+            } }
         text.typeface = MuseTheme.sans; text.textSize = dp(13f); text.color = MuseTheme.inkMuted
-        c.drawText(if (chosen == null) "Following your Muse's colour" else "Tap the top dot to follow your Muse", width / 2f, height - dp(26f), text)
+        c.drawText(if (chosen == null) "Muse's colour" else "Custom", width / 2f, height - dp(24f), text)
     }
     internal fun stepTheme(direction: Int) {
         val currentIdx = if (chosen == null) 0 else (1..hues.size).firstOrNull { colour(it) == chosen } ?: 0
@@ -102,19 +130,40 @@ internal class ThemePicker(context: Context, private val own: Int, private var c
         MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
         invalidate()
     }
+    private fun hitSpot(x: Float, y: Float): Int {
+        if (backBox().contains(x, y)) return -1
+        for (i in 0..hues.size) { val s = spot(i); if (hypot(x - s[0], y - s[1]) < dp(26f)) return i }
+        return -2
+    }
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked != MotionEvent.ACTION_UP) return true
-        if (e.x < dp(80f) && e.y < dp(80f)) { onDone(chosen); return true }
-        for (i in 0..hues.size) { val s = spot(i); if (hypot(e.x - s[0], e.y - s[1]) < dp(26f)) { chosen = if (i == 0) null else colour(i); performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); invalidate() } }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downSpot = hitSpot(e.x, e.y); if (downSpot == -1) invalidate() }
+            MotionEvent.ACTION_MOVE -> {
+                if (downSpot != -2 && hitSpot(e.x, e.y) != downSpot) {
+                    val wasBack = downSpot == -1
+                    downSpot = -2
+                    if (wasBack) invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val hit = downSpot; downSpot = -2
+                if (hit != -2 && hitSpot(e.x, e.y) == hit) {
+                    MuseTheme.haptic(this, if (hit == -1) MuseTheme.Haptic.TAP else MuseTheme.Haptic.SELECT)
+                    if (hit == -1) onDone(chosen)
+                    else { chosen = if (hit == 0) null else colour(hit); invalidate() }
+                } else invalidate()
+            }
+            MotionEvent.ACTION_CANCEL -> if (downSpot != -2) { downSpot = -2; invalidate() }
+        }
         return true
     }
 }
 
 /**
- * Local addition: the Charm's full-screen answer cards, shown when Muse calls the matching display.show_*
- * command: weather over a drawn sky, a game score with both teams, or a short briefing with a small label.
- * A tap or a swipe puts the card away; it also leaves by itself.
+ * Full-screen cards for display.show_weather, show_score and show_card: weather over a drawn
+ * sky, a score with both teams, or a briefing with a label. A tap closes it, and it closes
+ * on its own after 20 s.
  */
 @SuppressLint("ViewConstructor")
 internal class AnswerCard(context: Context, private val kind: String, private val data: org.json.JSONObject, private val accent: Int,
@@ -219,7 +268,11 @@ internal class AnswerCard(context: Context, private val kind: String, private va
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) { downX = e.x; downY = e.y }
-        if (e.actionMasked == MotionEvent.ACTION_UP) onDone()
+        if (e.actionMasked == MotionEvent.ACTION_UP) {
+            val tap = hypot(e.x - downX, e.y - downY) < dp(24f)
+            val swipeDown = e.y - downY > dp(60f) && e.y - downY > kotlin.math.abs(e.x - downX)
+            if (tap || swipeDown) { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); onDone() }
+        }
         return true
     }
 }

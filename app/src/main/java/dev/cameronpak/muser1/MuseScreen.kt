@@ -12,7 +12,9 @@ import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ScrollView
@@ -20,10 +22,10 @@ import android.widget.TextView
 import kotlin.math.min
 import kotlin.math.sin
 
-/** Share of the character's box that the synced avatar clip fills. */
+/** Part of the character's box that the synced clip fills. */
 private const val AVATAR_VIDEO_FILL = .92f
 
-/** The gadget's idle companion and conversation, independent of pairing and transport. */
+/** Idle companion and conversation, with no dependency on pairing or transport. */
 internal class MuseScreen(
     context: Context,
     onPress: () -> Unit,
@@ -33,10 +35,15 @@ internal class MuseScreen(
     onAvatarTap: () -> Unit = onControls,
 ) : FrameLayout(context) {
     fun setCharging(value:Boolean){avatar.charging=value;avatar.invalidate();keepScreenOn=simple}
-    /** Local addition: the plain gadget look. Touching the avatar pets it; the side button talks. */
+    /** Plain gadget look. Touch the avatar to pet it; the side button talks. */
     var simple = false
-        set(value) { field = value; avatarVideo.clipToOutline = !value; keepScreenOn = value; styleConversation(); requestLayout() }
-    /** Local addition: the conversation page as bubbles, edge to edge. */
+        set(value) {
+            field = value; avatarVideo.clipToOutline = !value; keepScreenOn = value; styleConversation()
+            contentDescription = museContentDescription()
+            if (value && isAttachedToWindow && !summaryPanelReady) post(warmSummary)
+            requestLayout()
+        }
+    /** Conversation page as bubbles, edge to edge. */
     private fun styleConversation() {
         if (!simple) return
         message.gravity = Gravity.CENTER_HORIZONTAL
@@ -44,24 +51,34 @@ internal class MuseScreen(
         message.typeface = MuseTheme.sans
         scroll.setPadding(dp(8), 0, dp(8), (min(resources.displayMetrics.widthPixels * .32f, resources.displayMetrics.heightPixels * .25f)).toInt() + dp(4))
     }
-    // The conversation opens by itself when words arrive and gives the screen back to the Muse afterwards.
-    // A full-screen page laid over everything (the music card, the Bluetooth page).
+    // The conversation opens when words arrive and closes back to the Muse.
+    // Overlays are full-screen pages: the music card, the Bluetooth page.
     private var overlay: View? = null
-    fun showOverlay(view: View) {
-        hideOverlay(); closeTray(); overlay = view; addView(view, indexOfChild(volume)); requestLayout()
-        // Pages rise into place with a small settle, as the Charm's do.
+    private var overlayDismiss: (() -> Unit)? = null
+    fun showOverlay(view: View, onDismiss: (() -> Unit)? = null) {
+        cancelHorizontalTransition()
+        hideOverlay(); closeTray(); overlay = view; overlayDismiss = onDismiss; addView(view, indexOfChild(volume)); requestLayout()
+        // Pages rise in with a short settle, like the Charm's.
         view.alpha = 0f; view.translationY = dp(46).toFloat(); view.scaleX = .96f; view.scaleY = .96f
-        view.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(MuseTheme.Motion.BASE.toLong()).setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).start()
+        view.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(MuseSpring.SPATIAL_DEFAULT.settleMs().toLong())
+            .setInterpolator(MuseTheme.spring(MuseSpring.SPATIAL_DEFAULT)).start()
     }
     private fun rise(view: View) {
         view.animate().cancel(); view.alpha = 0f; view.translationY = dp(46).toFloat()
-        view.animate().alpha(1f).translationY(0f).setDuration(MuseTheme.Motion.BASE.toLong()).setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
+        view.animate().alpha(1f).translationY(0f).setDuration(MuseSpring.SPATIAL_DEFAULT.settleMs().toLong())
+            .setInterpolator(MuseTheme.spring(MuseSpring.SPATIAL_DEFAULT)).start()
     }
-    fun hideOverlay() { overlay?.let { removeView(it) }; overlay = null; musicCard = null }
-    /** What is playing on the device; drives the small now-playing pill and the player card. */
+    fun hideOverlay() {
+        val current = overlay
+        val dismiss = overlayDismiss
+        overlay = null; overlayDismiss = null; musicCard = null
+        current?.let { removeView(it) }
+        dismiss?.invoke()
+    }
+    /** Now playing, for the pill and the player card. */
     val music = MusicWatch(context) { musicChanged(); musicCard?.invalidate(); invalidate() }
-    // The pill leaves by itself 20 s after the music is paused, or at once when swiped away; it returns when
-    // music plays again (or, if swiped away mid-song, with the next track).
+    // The pill goes 20 s after a pause, or at once on a swipe. It comes back when music plays,
+    // or with the next track if it was swiped away mid-song.
     private var musicPausedAt = 0L
     private var musicSwiped: String? = null
     private var musicDownX = 0f; private var musicDownY = 0f
@@ -82,13 +99,13 @@ internal class MuseScreen(
     private fun drawMusic(canvas: Canvas) {
         musicPill.setEmpty()
         if (!musicShown || locked || tray.parent != null && tray.visibility == View.VISIBLE) return
-        // As on the Charm: a pale pill over the Muse's lower body with the track and artist in spaced capitals.
+        // Pale pill over the Muse's lower body, track and artist in spaced capitals, like the Charm.
         val c = music.colours(); val h = dp(58).toFloat(); val w = width - dp(96).toFloat()
-        // Low on the screen, under the Muse's face; the Charm keeps it in one place too.
+        // Low on the screen, under the face. The Charm keeps it in one place too.
         val top = height * .895f - h / 2; val left = (width - w) / 2f
         musicPill.set(left, top, left + w, top + h)
         pillPaint.color = c[0]; canvas.drawRoundRect(musicPill, h / 2, h / 2, pillPaint)
-        // The playing app's own icon in a circle; a plain note mark if Android gives none.
+        // The playing app's icon in a circle, or a note mark when Android gives none.
         val r = dp(18).toFloat(); val cx = left + h / 2; val cy = top + h / 2
         val icon = music.appIcon
         if (icon != null) {
@@ -110,11 +127,14 @@ internal class MuseScreen(
     }
     private var locked = false
     val isLocked get() = locked
-    /** Locked, as on the Charm: the Muse stands back, a little dim, under a small padlock; touches do nothing. */
+    /** Locked: the Muse stands back, dim, under a small padlock. Touches do nothing. */
     fun setLocked(on: Boolean) {
         if (locked == on || !simple) return
         locked = on
-        if (on) { closeTray(); hideOptions(); if (page != 0) setPage(0) }
+        if (on) {
+            closeTray(); hideOptions()
+            if (page != 0) setPage(0) else if (pageDragging || pageSpringRunning) finishHorizontalTransition(0)
+        }
         if (tumbleStart == 0L) for (view in listOf<View>(avatarVideo, avatar)) {
             view.animate().cancel()
             view.animate().scaleX(if (on) .62f else 1f).scaleY(if (on) .62f else 1f).alpha(if (on) .72f else 1f)
@@ -153,37 +173,38 @@ internal class MuseScreen(
     }
     private var avatarShown = true
     private var lastPet = 0L
+    private var touchStartX = 0f
     private var touchStartY = 0f
     private var touchSwipe = false
     private var touchPetted = false
 
-    // Local addition, simple mode only: the avatar keeps the screen and the reply appears as short
-    // captions under it, a few lines at a time. The whole conversation is one swipe to the right.
+    // Simple mode: the avatar keeps the screen and the reply shows as short captions under it,
+    // a few lines at a time. The whole conversation is one swipe to the right.
     private val caption = TextView(context).apply {
-        textSize = 21f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
+        textSize = MuseTheme.Type.TITLE_LARGE; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
         typeface = MuseTheme.sans
         maxLines = 4; ellipsize = android.text.TextUtils.TruncateAt.END
-        setLineSpacing(0f, 1.08f); includeFontPadding = false; visibility = View.GONE
+        setLineSpacing(0f, MuseTheme.Type.LINE_TITLE); includeFontPadding = false; visibility = View.GONE
     }
-    /** The small capital label above the text, as on the Charm ("PRICE UPDATE", "ON MONDAY"). */
+    /** Small capital label above the text ("PRICE UPDATE", "ON MONDAY"). */
     private val captionLabel = TextView(context).apply {
         textSize = 11f; typeface = MuseTheme.mono; letterSpacing = .18f; isAllCaps = true
         includeFontPadding = false; gravity = Gravity.CENTER; visibility = View.GONE
         setPadding(dp(9), dp(4), dp(9), dp(4))
     }
     private var captionTag = "MUSE"
-    /** The label for the next new reply, e.g. for a message Muse sends on its own. Used once. */
+    /** Label for the next new reply, such as a message Muse sends on its own. Cleared after use. */
     var nextTag: String? = null
     private fun styleLabel(tag: String) {
         val accent = if (tag == "YOU SAID") MuseTheme.inkMuted else themeAccent
         captionLabel.text = tag
         captionLabel.setTextColor(MuseTheme.labelInk(accent))
         captionLabel.background = android.graphics.drawable.GradientDrawable().apply {
-            cornerRadius = dp(5).toFloat()
+            cornerRadius = dp(MuseTheme.Shape.SMALL).toFloat()
             setColor(MuseTheme.labelFill(accent))
         }
     }
-    /** 0 = the Muse fills the screen; 1 = it has moved down to make room for text. */
+    /** 0 when the Muse fills the screen, 1 when it has moved down to make room for text. */
     private var push = 0f
     private var pushAnimator: ValueAnimator? = null
     private fun setPush(target: Float) {
@@ -197,10 +218,10 @@ internal class MuseScreen(
         }
     }
     var onCamera: () -> Unit = {}
-    /** Any touch on the screen: lets the activity bring the screen back to full brightness. */
+    /** Any touch. The activity uses it to bring the screen back to full brightness. */
     var onActivity: () -> Unit = {}
 
-    // Muse's tap-to-answer choices: outlined pills over the lower part of the screen.
+    // Muse's tap-to-answer choices, as outlined pills over the lower part of the screen.
     private val optionsBox = android.widget.LinearLayout(context).apply {
         orientation = android.widget.LinearLayout.VERTICAL; visibility = View.GONE
         setPadding(dp(18), dp(44), dp(18), dp(16))
@@ -215,12 +236,12 @@ internal class MuseScreen(
         val accent = themeAccentBright
         labels.take(8).forEachIndexed { index, label ->
             val pill = TextView(context).apply {
-                text = label; textSize = 16f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
+                text = label; textSize = MuseTheme.Type.BODY_LARGE; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
                 typeface = MuseTheme.sans
                 maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(dp(14), dp(11), dp(14), dp(11))
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat(); setColor(MuseTheme.alpha(MuseTheme.panel, 215)); setStroke(dp(2), accent)
+                    cornerRadius = dp(MuseTheme.Shape.EXTRA_LARGE).toFloat(); setColor(MuseTheme.alpha(MuseTheme.panel, 215)); setStroke(dp(1), accent)
                 }
                 setOnClickListener {
                     MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
@@ -232,11 +253,11 @@ internal class MuseScreen(
             pill.animate().alpha(1f).translationY(0f).setStartDelay(120L + index * 70L).setDuration(MuseTheme.Motion.BASE.toLong())
                 .setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
         }
-        // A way out: the owner may not want to answer. Also a swipe down, or just talking.
+        // A way out: the owner may not want to answer. A swipe down or talking does the same.
         val skip = TextView(context).apply {
-            text = "✕  Not now"; textSize = 13f; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER
+            text = "✕  Not now"; textSize = MuseTheme.Type.LABEL_MEDIUM; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER
             setPadding(dp(18), dp(8), dp(18), dp(8))
-            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(MuseTheme.alpha(MuseTheme.panelStroke, 215)) }
+            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(MuseTheme.Shape.SMALL).toFloat(); setColor(MuseTheme.alpha(MuseTheme.panelStroke, 215)) }
             setOnClickListener { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); hideOptions() }
         }
         optionsBox.addView(skip, android.widget.LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10); gravity = Gravity.CENTER_HORIZONTAL })
@@ -248,7 +269,7 @@ internal class MuseScreen(
     fun hideOptions() { removeCallbacks(optionsTimeout); if (optionsBox.visibility != View.GONE) { optionsBox.visibility = View.GONE; optionsBox.removeAllViews() } }
     var onToggleSound: () -> Unit = {}
     var isSoundOn: () -> Boolean = { true }
-    // Pages, as on Meta's gadget firmware: conversation | Muse | toys | settings | voice notes | briefing.
+    // Pages, like Meta's firmware: conversation, Muse, toys, settings, voice notes, briefing.
     private var page = 0
     private val toys by lazy { Toys(context, themeAccent).also {
         it.onBack = { setPage(0) }; it.onCamera = { setPage(0); onCamera() }; it.onSound = { onToggleSound() }
@@ -260,9 +281,8 @@ internal class MuseScreen(
     private var voiceNotesReady = false
     var queuedNotesCount: Int = 0
         set(value) { if (field != value) { field = value; if (voiceNotesReady) voiceNotes.queuedCount = value; invalidate() } }
-    /** A link in a bubble was tapped. */
     var onOpenLink: (String) -> Unit = {}
-    /** What Muse says it is doing right now; shown beside the task timer. */
+    /** What Muse says it is doing now, next to the task timer. */
     var activityNote: String = ""
         set(value) { if (field != value) { field = value; invalidate() } }
     private class LinkSpan(val url: String) : android.text.style.CharacterStyle() {
@@ -286,7 +306,6 @@ internal class MuseScreen(
         SummaryPanel(
             context,
             themeAccentBright,
-            onBack = { setPage(0) },
             onRefresh = { onRefreshBriefing() },
             onAskMore = { item ->
                 chatAuto = false
@@ -300,9 +319,17 @@ internal class MuseScreen(
             },
         ).also {
             summaryPanelReady = true
+            it.setPageActive(false)
             it.update(cachedBriefing, briefingLoading, briefingError, briefingLoadingLabel)
-            it.visibility = View.GONE
+            it.visibility = View.INVISIBLE
         }
+    }
+    private val warmSummary = Runnable {
+        if (simple && isAttachedToWindow && !summaryPanelReady) ensureSummaryPanel()
+    }
+    private fun ensureSummaryPanel() {
+        val panel = summaryPanel
+        if (panel.parent == null) addView(panel, indexOfChild(volume))
     }
     fun setBriefing(snapshot: BriefingSnapshot?, loading: Boolean, error: String? = null, statusLabel: String? = null) {
         cachedBriefing = snapshot
@@ -310,6 +337,10 @@ internal class MuseScreen(
         briefingLoadingLabel = statusLabel
         briefingError = error
         if (summaryPanelReady) summaryPanel.update(snapshot, loading, error, statusLabel)
+    }
+
+    fun onTodayPermissionResult(requestCode: Int) {
+        if (summaryPanelReady) summaryPanel.onPermissionResult(requestCode)
     }
     private var readerOpen = false
     private var hasHistoryNow = false
@@ -336,11 +367,11 @@ internal class MuseScreen(
     private fun showCaption(text: String) {
         val changed = caption.text.toString() != text || captionLabel.text.toString() != captionTag
         caption.text = text
-        val visible = text.isNotBlank() && page == 0
-        caption.visibility = if (visible) View.VISIBLE else View.GONE
+        val visible = text.isNotBlank() && page == 0 && !pageDragging && !pageSpringRunning
+        caption.visibility = if (visible) View.VISIBLE else if (simple) View.INVISIBLE else View.GONE
         captionLabel.visibility = caption.visibility
         if (visible) styleLabel(captionTag)
-        setPush(if (visible) 1f else 0f)
+        if (!pageDragging && !pageSpringRunning) setPush(if (visible) 1f else 0f)
         if (changed && visible) {
             requestLayout()
             for (view in listOf<View>(captionLabel, caption)) {
@@ -350,14 +381,14 @@ internal class MuseScreen(
             }
         }
     }
-    /** A short line that stays until replaced: listening, thinking, a notice. */
+    /** Short line that stays until replaced: listening, thinking, a notice. */
     private fun captionNote(text: String, tag: String = "MUSE") {
         captionTag = tag
         removeCallbacks(captionStep); removeCallbacks(captionStart)
         captionRunning = false; captionSticky = true; captionSource = ""; captionChunks = emptyList()
         showCaption(text)
     }
-    /** A reply: shown a few lines at a time, in step with the voice once it starts. */
+    /** A reply, shown a few lines at a time and paced to the voice once it starts. */
     private fun captionReply(text: String) {
         if (text == captionSource) return
         val grows = captionSource.isNotEmpty() && text.startsWith(captionSource)
@@ -367,20 +398,20 @@ internal class MuseScreen(
             captionTag = nextTag ?: "MUSE"; nextTag = null
             removeCallbacks(captionStep); removeCallbacks(captionStart)
             captionIndex = 0; captionRunning = false; captionEnded = false
-            // Wait for the voice to start; with the speaker off, start reading on a short delay instead.
+            // Wait for the voice. With the speaker off, start after a short delay instead.
             postDelayed(captionStart, if (avatarPhase == Phase.SPEAKING) 0 else 9000)
         }
         else if (captionEnded) {
-            // More text for a reply whose lines had already run out (Muse's real answer after "one sec"): carry on from here.
+            // More text for a reply whose lines had run out, such as the real answer after "one sec". Continue from here.
             captionEnded = false
             removeCallbacks(captionStart); postDelayed(captionStart, if (avatarPhase == Phase.SPEAKING) 0 else 1800)
         }
-        // The first line waits for the voice (Phase.SPEAKING starts the stepping; the delays above are the
-        // speaker-off fallback): showing it on arrival put the text far ahead of the audio on this device,
-        // where the reply's voice is fetched over the network before it can play.
+        // The first line waits for the voice; Phase.SPEAKING starts the stepping and the delays above are
+        // the speaker-off fallback. Showing text on arrival put it far ahead of the audio on this device,
+        // because the voice is fetched over the network before it can play.
     }
     private var captionEnded = false
-    /** A long answer is easier read as a bubble: open the conversation page at the top of the latest message. */
+    /** Long answer: open the conversation page at the top of the latest message. */
     fun openAnswer() {
         if (!simple || (page != 0 && page != -1)) return
         closeTray()
@@ -416,27 +447,399 @@ internal class MuseScreen(
             postDelayed({ if (!captionRunning && !captionSticky && captionIndex + 1 >= captionChunks.size) showCaption("") }, 6000)
         }
     }
-    /** Redraw the settings list in place, for a row whose value changed by itself. */
-    fun refreshSettings() { if (page == 2 && settingsPanel.parent != null) settingsPanel.rebuild() }
-    private fun slideInFromRight(view: View) {
-        view.animate().cancel()
-        view.alpha = 0f
-        view.translationX = dp(48).toFloat()
-        view.animate().alpha(1f).translationX(0f).setDuration(MuseTheme.Motion.BASE.toLong())
-            .setInterpolator(DecelerateInterpolator()).start()
+    /** Return to the Muse home page, closing any open overlay, tray, or subpage. */
+    fun showHome() {
+        hidePictures(); hideOverlay(); closeTray(); hideOptions()
+        if (simple && (page != 0 || pageDragging || pageSpringRunning)) setPage(0)
     }
+
+    /** Handle system Back or side-button Back by stepping up one UI layer. */
+    fun handleBack(): Boolean {
+        if (summaryPanelReady && summaryPanel.dismissDialogs()) return true
+        if (pictureView.parent != null && pictureView.visibility == View.VISIBLE) {
+            MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
+            hidePictures(); return true
+        }
+        if (overlay != null) {
+            MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
+            hideOverlay(); return true
+        }
+        if (!simple) return false
+        if (hasOptions) {
+            MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
+            hideOptions(); return true
+        }
+        if (tray.parent != null && tray.visibility == View.VISIBLE) {
+            MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
+            closeTray(); return true
+        }
+        if (page == 1 && toys.parent != null && toys.isPlaying) {
+            MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
+            toys.exitGame(); return true
+        }
+        if (page in 1..3) {
+            setPage(0); return true
+        }
+        if (page == -1 || page == 4 || pageDragging || pageSpringRunning) {
+            animateHorizontalTo(0); return true
+        }
+        return false
+    }
+
+    private fun museContentDescription(): String = when {
+        !simple -> "Muse. Hold the empty background for device controls."
+        page == 4 -> "Today"
+        page == -1 -> "Conversation"
+        else -> "Muse. Swipe up for controls, left for Today, right for chat."
+    }
+
+    private fun shouldShowVoiceHint(): Boolean =
+        !conversation && !preferences.getBoolean("used_voice", false) && (!simple || page == 0)
+
+    /** Redraw the settings list in place after a row value changes. */
+    fun refreshSettings() { if (page == 2 && settingsPanel.parent != null) settingsPanel.rebuild() }
+    private var avatarHasClip = AvatarSync.clip(context, "idle") != null
+    // Continuous horizontal pager across Chat (-1), Muse (0), and Today (+1).
+    private enum class DragAxis { NONE, HORIZONTAL, VERTICAL }
+    private var pagePos = 0f
+    private var dragAxis = DragAxis.NONE
+    private var pageDragging = false
+    private var caughtMidFlight = false
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private var dragDownX = 0f
+    private var dragDownY = 0f
+    private var dragStartX = 0f
+    private var dragOriginPos = 0f
+    private var dragStartSlot = 0
+    private var velocityTracker: VelocityTracker? = null
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val maxFlingVelocity = ViewConfiguration.get(context).scaledMaximumFlingVelocity
+    private var pageSpringRunning = false
+    private var pageSpringStartNanos = 0L
+    private var pageSpringStartPos = 0f
+    private var pageSpringTargetSlot = 0
+    private var pageSpringVelocity = 0f
+    private var chatAvatarVisibleAtRest = true
+    private var avatarTransformPendingReset = false
+    private var hardwareLayersActive = false
+
+    private val pageSpringFrame: Runnable = object : Runnable {
+        override fun run() {
+            if (!pageSpringRunning) return
+            val elapsed = (System.nanoTime() - pageSpringStartNanos) / 1_000_000_000f
+            val sample = PageSwipePhysics.sampleSpring(
+                elapsedSeconds = elapsed,
+                start = pageSpringStartPos,
+                target = pageSpringTargetSlot.toFloat(),
+                initialVelocity = pageSpringVelocity,
+            )
+            pagePos = sample.position
+            applyPageVisuals()
+            if (sample.settled) {
+                finishHorizontalTransition(pageSpringTargetSlot)
+            } else {
+                postOnAnimation(this)
+            }
+        }
+    }
+
+    private fun setTransitionHardwareLayers(enabled: Boolean) {
+        if (hardwareLayersActive == enabled) return
+        hardwareLayersActive = enabled
+        val type = if (enabled && isHardwareAccelerated) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
+        if (summaryPanelReady && summaryPanel.parent != null) summaryPanel.setLayerType(type, null)
+        scroll.setLayerType(type, null)
+    }
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+    }
+
+    private fun stopPageSpring() {
+        pageSpringRunning = false
+        removeCallbacks(pageSpringFrame)
+    }
+
+    private fun canHorizontalSwipe(): Boolean {
+        if (!simple || locked || overlay != null || tumbleStart != 0L) return false
+        if (PageSwipePhysics.slotForPage(page) == null) return false
+        if (page == 0) {
+            val trayOpen = tray.parent != null && tray.visibility == View.VISIBLE
+            if (trayOpen || hasOptions || touchPetted) return false
+        }
+        return true
+    }
+
+    private fun beginHorizontalTransition() {
+        pushAnimator?.cancel()
+        transition?.cancel()
+        avatarTransformPendingReset = false
+        for (view in listOf<View>(avatar, avatarVideo, caption, captionLabel)) view.animate().cancel()
+        ensureSummaryPanel()
+        if (page != 4 && summaryPanelReady) {
+            summaryPanel.setPageActive(false)
+            summaryPanel.scrollToTop()
+        }
+        if (page != -1 && conversation) {
+            val bottom = (message.height + scroll.paddingBottom - scroll.height).coerceAtLeast(0)
+            if (scroll.scrollY != bottom) {
+                applyingScroll = true
+                scroll.scrollTo(0, bottom)
+                applyingScroll = false
+            }
+            followingLatest = true
+        }
+        chatAvatarVisibleAtRest = if (page == -1 && conversation) atBottom() else true
+        setTransitionHardwareLayers(true)
+    }
+
+    private fun startPageSpring(targetSlot: Int, initialVelocity: Float) {
+        stopPageSpring()
+        pageSpringStartPos = pagePos
+        pageSpringTargetSlot = targetSlot.coerceIn(-1, 1)
+        pageSpringVelocity = initialVelocity
+        pageSpringStartNanos = System.nanoTime()
+        pageSpringRunning = true
+        val initial = PageSwipePhysics.sampleSpring(0f, pageSpringStartPos, pageSpringTargetSlot.toFloat(), pageSpringVelocity)
+        if (initial.settled) {
+            finishHorizontalTransition(pageSpringTargetSlot)
+        } else {
+            postOnAnimation(pageSpringFrame)
+        }
+    }
+
+    private fun animateHorizontalTo(targetPage: Int, initialVelocity: Float = 0f) {
+        val targetSlot = PageSwipePhysics.slotForPage(targetPage)
+        if (!simple || !isLaidOut || width <= 0 || targetSlot == null) {
+            setPage(targetPage)
+            return
+        }
+        val currentSlot = PageSwipePhysics.slotForPage(page)
+        if (currentSlot == null) {
+            setPage(targetPage)
+            return
+        }
+        if (!pageDragging && !pageSpringRunning) {
+            if (page == targetPage) return
+            pagePos = currentSlot.toFloat()
+            beginHorizontalTransition()
+        }
+        if (targetSlot != currentSlot) MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
+        startPageSpring(targetSlot, initialVelocity)
+    }
+
+    private fun hasMuseCanvasOverlays(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        return hearts.isNotEmpty() || (glowStart != 0L && now - glowStart < 900L) ||
+            (boltStart != 0L && now - boltStart < 950L) || now < pillUntil ||
+            musicShown || statusPill != null || now < notePillUntil ||
+            queuedNotesCount > 0 || working || locked || avatarPhase == Phase.LISTENING
+    }
+
+    private fun applyPageVisuals() {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        // Today page (+1): slides smoothly in from the right edge.
+        val showToday = pagePos > 0.001f
+        if (summaryPanelReady && summaryPanel.parent != null) {
+            val targetVis = if (showToday) View.VISIBLE else View.INVISIBLE
+            if (summaryPanel.visibility != targetVis) summaryPanel.visibility = targetVis
+            summaryPanel.translationX = (1f - pagePos) * w
+        }
+
+        // Chat page (-1): slides smoothly in from the left edge.
+        val showChat = pagePos < -0.001f
+        val chatX = (-1f - pagePos) * w
+        val scrollVis = if (showChat && conversation) View.VISIBLE else if (conversation) View.INVISIBLE else View.GONE
+        if (scroll.visibility != scrollVis) scroll.visibility = scrollVis
+        scroll.translationX = chatX
+        val clearVis = if (showChat && hasHistoryNow && (!conversation || scroll.scrollY < dp(24))) View.VISIBLE else View.INVISIBLE
+        if (clearHistory.visibility != clearVis) clearHistory.visibility = clearVis
+        clearHistory.translationX = chatX
+        val latestVis = if (showChat && conversation && (!atBottom() || (readingText != null && readingPaused))) View.VISIBLE else View.INVISIBLE
+        if (latest.visibility != latestVis) latest.visibility = latestVis
+        latest.translationX = chatX
+
+        // Muse captions (0): glide with the Muse page.
+        val showCaption = caption.text.isNotBlank() && kotlin.math.abs(pagePos) < 0.999f
+        val museX = -pagePos * w
+        val museAlpha = (1f - kotlin.math.abs(pagePos) * 1.4f).coerceIn(0f, 1f)
+        val captionVis = if (showCaption) View.VISIBLE else View.INVISIBLE
+        if (caption.visibility != captionVis) caption.visibility = captionVis
+        if (captionLabel.visibility != captionVis) captionLabel.visibility = captionVis
+        caption.translationX = museX; caption.alpha = museAlpha
+        captionLabel.translationX = museX; captionLabel.alpha = museAlpha
+        if (!conversation && !preferences.getBoolean("used_voice", false)) {
+            val hintVis = if (kotlin.math.abs(pagePos) < 0.999f) View.VISIBLE else View.INVISIBLE
+            if (hint.visibility != hintVis) hint.visibility = hintVis
+            hint.translationX = museX; hint.alpha = museAlpha
+        }
+
+        // Avatar: slides off-screen toward Today, or smoothly morphs down into its chat perch via GPU transforms.
+        val showAvatar = pagePos < 0.999f
+        val avatarVis = if (showAvatar) View.VISIBLE else View.INVISIBLE
+        if (avatar.visibility != avatarVis) avatar.visibility = avatarVis
+        val videoVis = if (!avatarHasClip) View.GONE else avatarVis
+        if (avatarVideo.visibility != videoVis) avatarVideo.visibility = videoVis
+
+        val laidSize = avatar.width.toFloat()
+        if (laidSize > 0f) {
+            val laidCenterY = avatar.top + laidSize / 2f
+            val musePush = if (caption.text.isNotBlank()) 1f else 0f
+            val museBox = avatarBoxFor(w, h, musePush, 0f)
+            val museSize = museBox[0].toFloat()
+            val museCenterY = museBox[1] + museSize / 2f
+            val scale: Float
+            val tx: Float
+            val ty: Float
+            val alpha: Float
+            val avatarCompact: Float
+            if (pagePos >= 0f) {
+                scale = museSize / laidSize
+                tx = -pagePos * w
+                ty = museCenterY - laidCenterY
+                alpha = 1f
+                avatarCompact = 0f
+            } else {
+                val t = (-pagePos).coerceIn(0f, 1f)
+                val overX = if (pagePos < -1f) (-1f - pagePos) * w else 0f
+                val targetSize: Float
+                val targetCenterY: Float
+                if (conversation) {
+                    val chatBox = avatarBoxFor(w, h, 0f, 1f)
+                    val chatSize = chatBox[0].toFloat()
+                    val chatCenterY = chatBox[1] + chatSize / 2f
+                    targetSize = museSize + (chatSize - museSize) * t
+                    targetCenterY = museCenterY + (chatCenterY - museCenterY) * t
+                } else {
+                    targetSize = museSize
+                    targetCenterY = museCenterY
+                }
+                scale = targetSize / laidSize
+                tx = overX
+                ty = targetCenterY - laidCenterY
+                alpha = if (chatAvatarVisibleAtRest) 1f else (1f - t).coerceIn(0f, 1f)
+                avatarCompact = if (conversation) t else 0f
+            }
+            for (view in listOf<View>(avatar, avatarVideo)) {
+                view.scaleX = scale
+                view.scaleY = scale
+                view.translationX = tx
+                view.translationY = ty
+                view.alpha = alpha
+            }
+            if (avatar.compact != avatarCompact) {
+                val wasCompact = avatar.compact > 0f
+                avatar.compact = avatarCompact
+                if (!avatar.videoPlaying || avatarCompact > 0f || wasCompact) avatar.invalidate()
+            }
+        }
+
+        if (hasMuseCanvasOverlays() || latest.visibility == View.VISIBLE) invalidate()
+    }
+
+    private fun finishHorizontalTransition(targetSlot: Int) {
+        stopPageSpring()
+        pageDragging = false
+        caughtMidFlight = false
+        dragAxis = DragAxis.NONE
+        setTransitionHardwareLayers(false)
+
+        val targetPage = PageSwipePhysics.pageForSlot(targetSlot)
+        page = targetPage
+        pagePos = targetSlot.toFloat()
+        readerOpen = page == -1
+        contentDescription = museContentDescription()
+        if (page != -1) { chatAuto = false; removeCallbacks(chatClose) }
+
+        scroll.translationX = 0f
+        clearHistory.translationX = 0f
+        latest.translationX = 0f
+        caption.translationX = 0f; caption.alpha = 1f
+        captionLabel.translationX = 0f; captionLabel.alpha = 1f
+        hint.translationX = 0f; hint.alpha = 1f
+        hint.visibility = if (shouldShowVoiceHint()) View.VISIBLE else View.GONE
+        if (summaryPanelReady) summaryPanel.translationX = 0f
+
+        scroll.visibility = if (readerOpen && conversation) View.VISIBLE else if (conversation) View.INVISIBLE else View.GONE
+        caption.visibility = if (page != 0 || caption.text.isBlank()) View.INVISIBLE else View.VISIBLE
+        captionLabel.visibility = caption.visibility
+        if (summaryPanelReady && summaryPanel.parent != null) {
+            summaryPanel.visibility = if (page == 4) View.VISIBLE else View.INVISIBLE
+            summaryPanel.setPageActive(page == 4)
+        }
+        optionsBox.visibility = if (page == 0 && optionsBox.childCount > 0) View.VISIBLE else View.GONE
+        avatar.visibility = if (page >= 1) View.INVISIBLE else View.VISIBLE
+        avatarVideo.visibility = if (!avatarHasClip) View.GONE else if (page >= 1) View.INVISIBLE else View.VISIBLE
+
+        avatarShown = page != -1 || !conversation || atBottom()
+        val finalAlpha = if (avatarShown) 1f else 0f
+        avatar.alpha = finalAlpha
+        avatarVideo.alpha = finalAlpha
+
+        val targetPush = if (page == 0 && caption.text.isNotBlank()) 1f else 0f
+        val targetCompact = if (readerOpen && conversation) 1f else 0f
+        if (push != targetPush || compact != targetCompact) {
+            push = targetPush
+            compact = targetCompact
+            avatarTransformPendingReset = true
+            requestLayout()
+        } else {
+            avatarTransformPendingReset = false
+            for (view in listOf<View>(avatar, avatarVideo)) {
+                view.scaleX = 1f; view.scaleY = 1f
+                view.translationX = 0f; view.translationY = 0f
+            }
+            avatar.compact = compact
+        }
+        updateLatestButton()
+        invalidate()
+    }
+
+    private fun cancelHorizontalTransition() {
+        val wasActive = pageDragging || pageSpringRunning || hardwareLayersActive || avatarTransformPendingReset
+        stopPageSpring()
+        recycleVelocityTracker()
+        pageDragging = false
+        caughtMidFlight = false
+        dragAxis = DragAxis.NONE
+        avatarTransformPendingReset = false
+        setTransitionHardwareLayers(false)
+        if (!wasActive) return
+        scroll.translationX = 0f
+        clearHistory.translationX = 0f
+        latest.translationX = 0f
+        caption.translationX = 0f; caption.alpha = 1f
+        captionLabel.translationX = 0f; captionLabel.alpha = 1f
+        hint.translationX = 0f; hint.alpha = 1f
+        if (summaryPanelReady) summaryPanel.translationX = 0f
+        for (view in listOf<View>(avatar, avatarVideo)) {
+            view.scaleX = 1f; view.scaleY = 1f
+            view.translationX = 0f; view.translationY = 0f
+        }
+    }
+
     private fun setPage(next: Int) {
         val target = next.coerceIn(-1, 4) // -1 conversation, 0 the Muse, 1 toys, 2 settings, 3 voice notes, 4 today's briefing
-        if (!simple || page == target) return
+        if (!simple) return
+        if (page == target && !pageDragging && !pageSpringRunning) return
+        cancelHorizontalTransition()
         page = target
+        pagePos = PageSwipePhysics.slotForPage(target)?.toFloat() ?: 0f
+        // This page has no back arrow and no hold menu: say what is here instead.
+        contentDescription = museContentDescription()
         readerOpen = page == -1
         if (tray.parent != null) { removeCallbacks(trayTimeout); tray.shown = 0f; tray.visibility = View.GONE }
-        scroll.visibility = if (readerOpen && conversation) View.VISIBLE else View.GONE
-        caption.visibility = if (page != 0 || caption.text.isBlank()) View.GONE else View.VISIBLE
+        scroll.visibility = if (readerOpen && conversation) View.VISIBLE else if (conversation) View.INVISIBLE else View.GONE
+        caption.visibility = if (page != 0 || caption.text.isBlank()) View.INVISIBLE else View.VISIBLE
         captionLabel.visibility = caption.visibility
+        hint.visibility = if (shouldShowVoiceHint()) View.VISIBLE else View.GONE
         setPush(if (caption.visibility == View.VISIBLE) 1f else 0f)
         resizeCharacter(readerOpen && conversation)
-        clearHistory.visibility = if (hasHistoryNow && readerOpen) View.VISIBLE else View.GONE
+        clearHistory.visibility = if (hasHistoryNow && readerOpen) View.VISIBLE else View.INVISIBLE
         if (page == 1) {
             if (toys.parent == null) addView(toys, indexOfChild(volume))
             toys.setPicture(avatar.stillBitmap())
@@ -451,12 +854,14 @@ internal class MuseScreen(
             voiceNotes.picture = avatar.stillBitmap(); voiceNotes.visibility = View.VISIBLE; rise(voiceNotes)
         } else if (voiceNotes.parent != null) voiceNotes.visibility = View.GONE
         if (page == 4) {
-            if (summaryPanel.parent == null) addView(summaryPanel, indexOfChild(volume))
-            summaryPanel.scrollToTop(); summaryPanel.visibility = View.VISIBLE; slideInFromRight(summaryPanel)
-        } else if (summaryPanelReady && summaryPanel.parent != null) summaryPanel.visibility = View.GONE
+            ensureSummaryPanel()
+            summaryPanel.scrollToTop(); summaryPanel.visibility = View.VISIBLE; summaryPanel.setPageActive(true)
+        } else if (summaryPanelReady && summaryPanel.parent != null) {
+            summaryPanel.visibility = View.INVISIBLE; summaryPanel.setPageActive(false)
+        }
         optionsBox.visibility = if (page == 0 && optionsBox.childCount > 0) View.VISIBLE else View.GONE
         avatar.visibility = if (page >= 1) View.INVISIBLE else View.VISIBLE
-        avatarVideo.visibility = if (page >= 1 || AvatarSync.clip(context, "idle") == null) View.GONE else View.VISIBLE
+        avatarVideo.visibility = if (!avatarHasClip) View.GONE else if (page >= 1) View.INVISIBLE else View.VISIBLE
         if (page != -1) { chatAuto = false; removeCallbacks(chatClose) }
         for (view in listOf<View>(avatar, avatarVideo)) { view.animate().cancel(); view.alpha = 1f }
         avatarShown = true
@@ -467,52 +872,38 @@ internal class MuseScreen(
     }
     private val pageGesture = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onFling(start: MotionEvent?, end: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (!simple || start == null || (page in 1..3)) return false // those pages have their own back buttons
+            if (!simple || start == null || page != 0) return false
             val dx = end.x - start.x; val dy = end.y - start.y
-            if (page == 0) {
-                val trayOpen = tray.parent != null && tray.visibility == View.VISIBLE
-                if (!trayOpen && !hasOptions && kotlin.math.abs(dx) >= dp(60) && kotlin.math.abs(dx) > 1.5f * kotlin.math.abs(dy)) {
-                    if (dx < 0) { setPage(4); return true }
-                    chatAuto = false; setPage(-1); return true
-                }
-                // Swipe up from the lower half for the controls, down to put them away.
-                if (kotlin.math.abs(dy) < dp(60) || kotlin.math.abs(dy) < 1.5f * kotlin.math.abs(dx)) return false
-                if (dy < 0 && start.y > height * .45f && !hasOptions) { openTray(); return true }
-                if (dy > 0) {
-                    if (hasOptions) { hideOptions(); return true }
-                    if (trayOpen) { closeTray(); return true }
-                    // As on the Charm: a swipe down from the top shows the conversation history.
-                    chatAuto = false; setPage(-1); return true
-                }
-                return false
+            val trayOpen = tray.parent != null && tray.visibility == View.VISIBLE
+            // Swipe up from the lower half for the controls, down to put them away or open chat.
+            if (kotlin.math.abs(dy) < dp(60) || kotlin.math.abs(dy) < 1.5f * kotlin.math.abs(dx)) return false
+            if (dy < 0 && start.y > height * .45f && !hasOptions) { openTray(); return true }
+            if (dy > 0) {
+                if (hasOptions) { hideOptions(); return true }
+                if (trayOpen) { closeTray(); return true }
+                // Swipe down from the top for the conversation history, as on the Charm.
+                chatAuto = false; animateHorizontalTo(-1, initialVelocity = -2.0f); return true
             }
-            if (page == 4) {
-                if (dx > dp(70) && kotlin.math.abs(dx) > 2 * kotlin.math.abs(dy)) { setPage(0); return true }
-                return false
-            }
-            if (kotlin.math.abs(dx) < dp(70) || kotlin.math.abs(dx) < 2 * kotlin.math.abs(dy)) return false
-            setPage(0)
-            return true
+            return false
         }
     })
 
-    // Flip tumble, after the Charm (x.com/nanaju_/status/2128716222472855664 stepped at 0.08 s): turned upside down,
-    // the Muse hangs for about 1.4 s, tips and drops onto its side (0.65 s), squashes and settles (0.45 s),
-    // lies there (0.9 s), then rolls up onto its feet (0.75 s) the right way up for the new grip, and the
-    // whole screen is turned over with it. The Charm lies face down in a 3D pose; a personal avatar is flat
-    // video, so here it is the same picture turned and squashed.
+    // Flip tumble, timed from the Charm clip at 0.08 s steps: upside down, the Muse hangs for about
+    // 1.4 s, tips over (0.65 s), squashes and settles (0.45 s), lies there (0.9 s), then rolls up onto
+    // its feet (0.75 s) with the screen turning too. The Charm lies face down in 3D; an avatar is flat
+    // video, so this is the same picture turned and squashed.
     private var inverted = false
     private var wantInverted = false
     private var tumbleStart = 0L
     private var tumbleSide = 1f
     private val body = floatArrayOf(-.3f, -.35f, .3f, .37f) // the Muse inside its square, from the centre, as fractions
     val upsideDown get() = inverted
-    /** Called with the way the device is held; a change makes the Muse tumble over to match. */
+    /** Told how the device is held. A change makes the Muse tumble to match. */
     fun orient(upsideDown: Boolean) {
         wantInverted = upsideDown
         if (tumbleStart != 0L || upsideDown == inverted || locked) return
         if (!simple) { if (inverted) turnOver(false); return }
-        if (page != 0 || push > .01f || working || hasOptions || !isShown) { turnOver(upsideDown); return }
+        if (page != 0 || pageDragging || pageSpringRunning || push > .01f || working || hasOptions || !isShown) { turnOver(upsideDown); return }
         closeTray()
         measureBody()
         tumbleSide = if (android.os.SystemClock.uptimeMillis() % 2 == 0L) 1f else -1f
@@ -520,7 +911,7 @@ internal class MuseScreen(
         tumbleHit = false
         postOnAnimation(tumbleFrame)
     }
-    /** For the test hook: as if the device had been turned over. */
+    /** Test hook: act as if the device had been turned over. */
     fun tumble() = orient(!inverted)
     private fun turnOver(value: Boolean) {
         inverted = value
@@ -548,7 +939,7 @@ internal class MuseScreen(
         body[0] = l / grid.toFloat() - .5f; body[1] = t / grid.toFloat() - .5f
         body[2] = (r + 1) / grid.toFloat() - .5f; body[3] = (b + 1) / grid.toFloat() - .5f
     }
-    /** How far the square's centre must sit below `floor` for the turned, squashed Muse to rest on it. */
+    /** Distance the square's centre sits below `floor` so the turned Muse rests on it. */
     private fun rest(turn: Float, sx: Float, sy: Float, size: Float): Float {
         val a = Math.toRadians(turn.toDouble()); val sin = Math.sin(a).toFloat(); val cos = Math.cos(a).toFloat()
         var top = Float.MAX_VALUE
@@ -616,34 +1007,8 @@ internal class MuseScreen(
             postOnAnimation(this)
         }
     }
-    // Sparkles are drawn here rather than as child views, so they cannot be lost in layout.
-    private var sparkStart = 0L
-    private var sparkCount = 0
-    private val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val sparkPath = Path()
-    private fun sparkle(count: Int) { sparkCount = count; sparkStart = android.os.SystemClock.uptimeMillis(); invalidate() }
-    private fun drawSparkles(canvas: Canvas) {
-        if (sparkCount == 0) return
-        val t = (android.os.SystemClock.uptimeMillis() - sparkStart) / 1100f
-        if (t >= 1f) { sparkCount = 0; return }
-        val cx = avatar.left + avatar.width / 2f; val cy = avatar.top + avatar.height / 2f
-        val reach = avatar.width * (.18f + .42f * (1f - (1f - t) * (1f - t)))
-        for (index in 0 until sparkCount) {
-            val angle = index * (2 * Math.PI / sparkCount) + t * .6
-            val x = cx + (kotlin.math.cos(angle) * reach).toFloat(); val y = cy + (kotlin.math.sin(angle) * reach).toFloat()
-            val size = dp(if (index % 2 == 0) 13 else 9) * (if (t < .25f) t / .25f else 1f)
-            sparkPaint.color = if (index % 2 == 0) MuseTheme.tone(themeAccent, .75f, 1f) else MuseTheme.ink
-            sparkPaint.alpha = (255 * (if (t > .6f) (1f - t) / .4f else 1f)).toInt().coerceIn(0, 255)
-            sparkPath.rewind() // a four-point star
-            sparkPath.moveTo(x, y - size); sparkPath.quadTo(x, y, x + size, y); sparkPath.quadTo(x, y, x, y + size)
-            sparkPath.quadTo(x, y, x - size, y); sparkPath.quadTo(x, y, x, y - size); sparkPath.close()
-            canvas.drawPath(sparkPath, sparkPaint)
-        }
-        postInvalidateOnAnimation()
-    }
-    // Plugged in, as on the Charm: lightning crackles out from the Muse across the screen for a moment,
-    // then a battery pill sits over its lower body for a few seconds. All of it is drawn over the avatar,
-    // so it works whatever the avatar looks like.
+    // Plugged in: lightning cracks out from the Muse for a moment, then a battery pill sits over its
+    // lower body for a few seconds. Drawn over the avatar, so any picture works.
     private var boltStart = 0L
     private var pillUntil = 0L
     private var boltSeed = 0L
@@ -651,7 +1016,7 @@ internal class MuseScreen(
     private val boltPath = Path()
     private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = MuseTheme.ink; typeface = MuseTheme.sans }
-    /** Points around the Muse's own outline, in screen coordinates, found from the frame now on screen. */
+    /** Points around the Muse's outline in screen coordinates, traced from the current frame. */
     private var outline = FloatArray(0)
     private fun traceOutline() {
         val rays = 56
@@ -721,8 +1086,8 @@ internal class MuseScreen(
         val now = android.os.SystemClock.uptimeMillis()
         val t = (now - boltStart) / 950f
         if (boltStart != 0L && t < 1f) {
-            // The charge runs around the Muse's own outline: a glowing edge, arcs crawling along it,
-            // and short sparks leaping off it. Nothing is drawn across the rest of the screen.
+            // The charge follows the Muse's outline: a glowing edge, arcs along it, short sparks off it.
+            // Nothing is drawn across the rest of the screen.
             if (now - boltSeed > 55) boltSeed = now
             val random = java.util.Random(boltSeed)
             val strength = (255 * (if (t < .1f) t / .1f else if (t > .55f) (1f - t) / .45f else 1f)).toInt().coerceIn(0, 255)
@@ -730,12 +1095,12 @@ internal class MuseScreen(
             if (count >= 8) {
                 val cx = avatarVideo.left + avatarVideo.width / 2f; val cy = avatarVideo.top + avatarVideo.height / 2f
                 boltPaint.blendMode = BlendMode.SCREEN
-                // 1. The glowing edge.
+                // The glowing edge.
                 boltPath.rewind()
                 for (k in 0..count) { val x = outline[(k % count) * 2]; val y = outline[(k % count) * 2 + 1]; if (k == 0) boltPath.moveTo(x, y) else boltPath.lineTo(x, y) }
                 boltPaint.strokeWidth = dp(16).toFloat(); boltPaint.color = Color.argb(strength * 22 / 100, 50, 120, 255); canvas.drawPath(boltPath, boltPaint)
                 boltPaint.strokeWidth = dp(7).toFloat(); boltPaint.color = Color.argb(strength * 40 / 100, 90, 160, 255); canvas.drawPath(boltPath, boltPaint)
-                // 2. Arcs crawling along the edge, a little outside it, jagged and re-formed every few frames.
+                // Arcs along the edge, a little outside it, jagged and re-formed every few frames.
                 repeat(4) { arc ->
                     val from = (random.nextInt(count) + (t * count * (if (arc % 2 == 0) 1.6f else -1.3f)).toInt()).mod(count)
                     val span = count / 5 + random.nextInt(count / 4)
@@ -753,7 +1118,7 @@ internal class MuseScreen(
                     boltPaint.strokeWidth = dp(4).toFloat(); boltPaint.color = Color.argb(strength * 75 / 100, 110, 175, 255); canvas.drawPath(boltPath, boltPaint)
                     boltPaint.strokeWidth = dp(2).toFloat(); boltPaint.color = Color.argb(strength, 228, 242, 255); canvas.drawPath(boltPath, boltPaint)
                 }
-                // 3. Sparks leaping a short way off the edge.
+                // Sparks a short way off the edge.
                 repeat(if (t < .65f) 9 else 5) {
                     val at = random.nextInt(count)
                     val ox = outline[at * 2] - cx; val oy = outline[at * 2 + 1] - cy
@@ -769,9 +1134,8 @@ internal class MuseScreen(
             postInvalidateOnAnimation()
         }
         if (now < pillUntil) {
-            // Battery pill over the Muse's lower body.
             val shown = ((now - boltStart) / 260f).coerceIn(0f, 1f) * ((pillUntil - now) / 400f).coerceIn(0f, 1f)
-            // Cached: reading the sticky battery broadcast is IPC; do not pay it on every animation frame.
+            // Cached: the sticky battery broadcast is IPC, too costly on every frame.
             if (chargeLevel < 0 || now - chargeReadAt > 2000) {
                 chargeLevel = context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
                     ?.let { it.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, 0) * 100 / it.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1) } ?: 0
@@ -789,7 +1153,7 @@ internal class MuseScreen(
             pillPaint.color = Color.argb((255 * shown).toInt(), 52, 211, 96)
             canvas.drawRoundRect(bx, by, bx + dp(32), by + dp(18), dp(5).toFloat(), dp(5).toFloat(), pillPaint)
             canvas.drawRoundRect(bx + dp(33), by + dp(5), bx + dp(36), by + dp(13), dp(1).toFloat(), dp(1).toFloat(), pillPaint)
-            // the little bolt inside the battery
+            // The bolt inside the battery.
             pillPaint.color = Color.argb((255 * shown).toInt(), 12, 60, 28)
             boltPath.rewind(); boltPath.moveTo(bx + dp(18), by + dp(3)); boltPath.lineTo(bx + dp(11), by + dp(10)); boltPath.lineTo(bx + dp(16), by + dp(10))
             boltPath.lineTo(bx + dp(14), by + dp(15)); boltPath.lineTo(bx + dp(21), by + dp(8)); boltPath.lineTo(bx + dp(16), by + dp(8)); boltPath.close()
@@ -798,16 +1162,16 @@ internal class MuseScreen(
             postInvalidateOnAnimation()
         }
     }
-    /** Screen back on: the Muse's own waking clip, once. */
+    /** Screen back on: play the waking clip once. */
     fun wake() {
         if (!simple || page != 0) return
         AvatarSync.clip(context, "waking")?.let { avatarVideo.playOnce(it) }
     }
-    /** depth: 0.6 (far, small, slow) to 1.4 (near, large, fast); spin: phase of its turn about the vertical axis. */
+    /** depth runs 0.6 (far, small, slow) to 1.4 (near, large, fast). spin is the turn about the vertical axis. */
     /**
-     * A heart in 3D space around the finger. `around` is its place on a ring about the touch point
-     * (radians: 0 = to the right, 90° = in front of the finger, 270° = behind it); it faces outward
-     * from that ring and keeps turning as it rises, so some show their side or their back.
+     * A heart in 3D around the finger. `around` places it on a ring about the touch point in
+     * radians: 0 right, 90 in front, 270 behind. It faces outward and keeps turning as it rises,
+     * so some show a side or the back.
      */
     private class Heart(val x: Float, val y: Float, val rise: Float, val size: Float, val born: Long,
                         val around: Float, val ring: Float, val orbit: Float, val pitch: Float, val roll: Float)
@@ -820,7 +1184,7 @@ internal class MuseScreen(
     private val heartPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val heartPath = Path()
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    /** A burst of glossy hearts in the Muse's colour around it, with a soft glow, as on the Charm. */
+    /** Glossy hearts in the Muse's colour, with a soft glow, as on the Charm. */
     private fun pet(x: Float, y: Float) {
         val now = android.os.SystemClock.uptimeMillis()
         if (now - lastPet < 420) return
@@ -834,10 +1198,9 @@ internal class MuseScreen(
                     .setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
             }.start()
         }
-        // As on the Charm (Michelle Ko's clip at 0.05 s steps, taps at 1.1 s and 3.4 s): the hearts gather
-        // around the point that was touched. Most sit close to it, the nearest ones largest; one or two land
-        // farther off, over the Muse itself. They swell up from small over a fifth of a second, a little
-        // after one another, each tilted its own way, then ease outward from the touch and fade within a second.
+        // Timed from the Charm clip (0.05 s steps, taps at 1.1 s and 3.4 s). The hearts gather round the
+        // touch point, biggest nearest, one or two out over the Muse. Each swells from small over a fifth
+        // of a second, a little after the one before, then drifts out and fades inside a second.
         val count = 7 + (now % 2).toInt()
         val turn = Math.random().toFloat() * 6.28f
         repeat(count) { index ->
@@ -855,7 +1218,7 @@ internal class MuseScreen(
     private fun drawHearts(canvas: Canvas) {
         val now = android.os.SystemClock.uptimeMillis()
         val vivid = themeAccentBright
-        // Hearts are a soft, pale tint of the Muse's colour.
+        // Hearts take a soft, pale tint of the Muse's colour.
         val accent = MuseTheme.pale(vivid, .38f)
         val glow = (now - glowStart) / 900f
         if (glowStart != 0L && glow < 1f) {
@@ -875,7 +1238,7 @@ internal class MuseScreen(
             if (t < 0f) continue
             if (t >= 1f) { it.remove(); continue }
             val ease = 1f - (1f - t) * (1f - t)
-            // Swells up from small, holds, then eases off a little as it fades.
+            // Swells from small, holds, then eases off as it fades.
             val swell = (t / .22f).coerceIn(0f, 1f)
             val grow = (.3f + .7f * (1f - (1f - swell) * (1f - swell))) * (if (t > .6f) 1f - (t - .6f) * .5f else 1f)
             val scale = heart.size * grow
@@ -903,7 +1266,7 @@ internal class MuseScreen(
                 heartMatrix.preTranslate(-x, -y); heartMatrix.postTranslate(x + shift, y)
                 canvas.concat(heartMatrix)
             }
-            // Thickness: the edge of the heart, seen when it is turned. Drawn as slices behind the face.
+            // The heart's edge, seen when it is turned. Slices behind the face.
             val edge = kotlin.math.sin(Math.toRadians(yaw.toDouble())).toFloat() * scale * .34f * (if (back) -1f else 1f)
             heartPaint.shader = null
             for (slice in 6 downTo 1) {
@@ -960,14 +1323,15 @@ internal class MuseScreen(
     private fun animateTray(target: Float) {
         trayAnimator?.cancel()
         trayAnimator = ValueAnimator.ofFloat(tray.shown, target).apply {
-            duration = if (target > 0f) 420 else 220
+            duration = if (target > 0f) 340 else 200
+            interpolator = DecelerateInterpolator()
             addUpdateListener { tray.shown = it.animatedValue as Float; if (tray.shown <= 0f && target == 0f) tray.visibility = View.GONE }
             start()
         }
     }
     fun openNotes() = setPage(3)
     fun openTray() {
-        if (!simple || page != 0) return
+        if (!simple || page != 0 || pageDragging || pageSpringRunning) return
         if (tray.parent == null) { addView(tray, indexOfChild(volume)); requestLayout() }
         tray.visibility = View.VISIBLE
         animateTray(1f)
@@ -980,7 +1344,7 @@ internal class MuseScreen(
         animateTray(0f)
     }
     fun invalidateAvatar(){avatar.invalidate()}
-    // Local change: true black, so the avatar clip's own black backdrop has no visible edge.
+    // True black, so the clip's own backdrop leaves no visible edge.
     private val background = MuseTheme.background
     private val cream = MuseTheme.ink
     private val muted = MuseTheme.inkMuted
@@ -1061,22 +1425,23 @@ internal class MuseScreen(
     private var applyingScroll = false
     private var transition: ValueAnimator? = null
     private val avatar = Character(context)
-    // Local addition: the paired Muse's own avatar, when it has been synced.
+    // The paired Muse's own avatar, once synced.
     private val avatarVideo = AvatarVideo(context)
     private var avatarPhase = Phase.QUIET
     private var voiceIndicator: VoiceIndicator? = null
     private val controlsGesture = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onLongPress(event: MotionEvent) {
+            if (pageDragging || pageSpringRunning) return
             if (listOf(avatar, clearHistory, latest).none {
                 it.isShown && event.x in it.left.toFloat()..it.right.toFloat() &&
                     event.y in it.top.toFloat()..it.bottom.toFloat()
             }) onControls()
         }
     })
-    // The state remains available to accessibility and hardware tests, but ordinary states are not labels.
+    // Not shown as a label, but still readable by accessibility and hardware tests.
     val status = text("NOT PAIRED", 11f, muted)
-    // Local addition: pictures from Muse. In the conversation they are a grid inside the bubble; when
-    // they arrive they also cover the screen for a while (tap to put them away).
+    // Pictures from Muse: a grid inside the bubble once in the conversation, and full screen for a
+    // while when they arrive (tap to put them away).
     private val gridCache = object : android.util.LruCache<String, android.graphics.Bitmap>(10) {}
     private var chargeLevel = -1; private var chargeReadAt = 0L
     private fun decodePicture(file: java.io.File, target: Int): android.graphics.Bitmap? = runCatching {
@@ -1085,7 +1450,7 @@ internal class MuseScreen(
         var sample = 1; while (bounds.outWidth / (sample * 2) >= target) sample *= 2
         android.graphics.BitmapFactory.decodeFile(file.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
     }.getOrNull()
-    /** One picture whole, or several as numbered tiles two across, so the owner can say "option 2". */
+    /** One picture whole, or numbered tiles two across, so the owner can say "option 2". */
     private fun pictureGrid(files: List<java.io.File>, width: Int): android.graphics.Bitmap? {
         val listed = if (files.size > 12) files.take(12) else files // render cap: bounded decode and grid height
         val key = width.toString() + listed.joinToString { it.name }
@@ -1136,7 +1501,7 @@ internal class MuseScreen(
     private val mediaDir get() = java.io.File(context.filesDir, "media")
     private val pictureMarker = Regex("""\[\[r1_images:([^\]]*)]]""")
     private val photoMarker = Regex("""\[\[r1_photo:([^\]]*)]]""")
-    /** A photo the owner took, shown as the Charm shows it: a white instant-photo frame with a small mark. */
+    /** An owner photo in a white instant-photo frame, as the Charm shows it. */
     private fun polaroid(name: String, width: Int): android.graphics.Bitmap? {
         if (width <= 0) return null
         val key = "photo$width$name"
@@ -1165,7 +1530,7 @@ internal class MuseScreen(
         return card
     }
     private val hotelMarker = Regex("""\[\[r1_hotels:([^\]]*)]]""")
-    /** A hotel list as on the web chat: source, place and dates, then a picture, name, room and price per hotel. */
+    /** A hotel list like the web chat: source, place, dates, then picture, name, room, price. */
     private fun hotelCard(encoded: String, dark: Boolean, width: Int): android.graphics.Bitmap? {
         if (width <= 0) return null
         val key = "hotels" + dark + width + encoded.hashCode()
@@ -1206,16 +1571,16 @@ internal class MuseScreen(
         return card
     }
 
-    /** Local addition: marks one message so the conversation page can draw a bubble behind it. */
+    /** Marks a message so the conversation page can draw a bubble behind it. */
     private class Bubble(val fill: Int, val snug: Boolean = false)
     private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     val message = object : TextView(context) {
         override fun onDraw(canvas: Canvas) {
-            // Local addition: the Charm's conversation, as seen in owners' videos: each message in a
-            // full-width rounded bubble, the owner's in the Muse's colour and Muse's in near-white.
+            // The Charm's conversation, from owners' videos: each message in a full-width rounded bubble,
+            // the owner's in the Muse's colour, Muse's in near-white.
             val words = text as? Spanned; val lines = layout
             if (simple && words != null && lines != null) {
-                val pad = dp(13).toFloat(); val round = dp(26).toFloat()
+                val pad = dp(13).toFloat(); val round = dp(MuseTheme.Shape.LARGE_INCREASED).toFloat()
                 for (bubble in words.getSpans(0, words.length, Bubble::class.java)) {
                     val first = lines.getLineForOffset(words.getSpanStart(bubble)); val last = lines.getLineForOffset(words.getSpanEnd(bubble))
                     bubblePaint.color = bubble.fill
@@ -1249,8 +1614,10 @@ internal class MuseScreen(
         visibility = View.GONE
         setOnScrollChangeListener { _, _, _, _, _ ->
             if (!updatingTranscript && !applyingScroll) followingLatest = atBottom()
-            if (simple && readerOpen) clearHistory.visibility = if (hasHistoryNow && scrollY < dp(24)) View.VISIBLE else View.GONE
-            if (simple) chatAvatar()
+            if (simple && readerOpen && !pageDragging && !pageSpringRunning) {
+                clearHistory.visibility = if (hasHistoryNow && scrollY < dp(24)) View.VISIBLE else View.INVISIBLE
+            }
+            if (simple && !pageDragging && !pageSpringRunning) chatAvatar()
             updateLatestButton()
             this@MuseScreen.invalidate()
         }
@@ -1297,22 +1664,25 @@ internal class MuseScreen(
         contentDescription = "Muse. Hold the empty background for device controls."
         setOnLongClickListener { onControls(); true }
         avatar.contentDescription = "Muse. Hold to talk, then release to send. Tap for pet mode."
-        // Local change: open the microphone only after a 300 ms hold, like the side button,
-        // so a tap on the character no longer listens for a split second.
+        // The microphone opens only after a 300 ms hold, like the side button, so a tap on the
+        // character no longer listens for a split second.
         var pressStarted = false
         val startPress = Runnable { pressStarted = true; onPress() }
         avatar.setOnTouchListener { view, event ->
             if (simple) {
-                // A tap or a stroke pets. A swipe up from the lower half is for the controls, so it must not.
+                // A tap or a stroke pets. A swipe up from the lower half or sideways to another page must not.
+                val x = view.left + event.x
                 val y = view.top + event.y
                 when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { touchStartY = y; touchSwipe = false; touchPetted = false }
+                    MotionEvent.ACTION_DOWN -> { touchStartX = x; touchStartY = y; touchSwipe = false; touchPetted = false }
                     MotionEvent.ACTION_MOVE -> {
-                        // Quick vertical travel right after touching down is a swipe; a slow stroke is petting.
-                        if (event.eventTime - event.downTime <= 220 && kotlin.math.abs(y - touchStartY) > dp(22)) touchSwipe = true
-                        if (!touchSwipe && event.eventTime - event.downTime > 220) { pet(view.left + event.x, y); touchPetted = true }
+                        // Quick travel right after touching down is a swipe; a slow stroke is petting.
+                        if (event.eventTime - event.downTime <= 220 &&
+                            (kotlin.math.abs(y - touchStartY) > dp(22) || kotlin.math.abs(x - touchStartX) > dp(16))) touchSwipe = true
+                        if (!touchSwipe && event.eventTime - event.downTime > 220) { pet(x, y); touchPetted = true }
                     }
-                    MotionEvent.ACTION_UP -> if (!touchSwipe && !touchPetted) pet(view.left + event.x, y)
+                    MotionEvent.ACTION_UP -> if (!touchSwipe && !touchPetted) pet(x, y)
+                    MotionEvent.ACTION_CANCEL -> { touchSwipe = false; touchPetted = false }
                 }
                 return@setOnTouchListener true
             }
@@ -1334,9 +1704,9 @@ internal class MuseScreen(
             }
         }
         avatar.setOnClickListener { onAvatarTap() }
-        // Local change: no grey focus box behind the avatar after wheel or key input.
+        // No grey focus box behind the avatar after wheel or key input.
         avatar.defaultFocusHighlightEnabled = false
-        // Needed so invalidate() redraws this group for the sparkles and the listening badge.
+        // Lets invalidate() redraw the group, where the listening badge is drawn.
         setWillNotDraw(false)
         defaultFocusHighlightEnabled = false
         addView(avatar)
@@ -1380,9 +1750,9 @@ internal class MuseScreen(
         conversation = false
         voiceIndicator = null
         scroll.visibility = View.GONE
-        latest.visibility = View.GONE
-        hint.visibility = if (preferences.getBoolean("used_voice", false)) View.GONE else View.VISIBLE
-        resizeCharacter(false)
+        latest.visibility = if (simple) View.INVISIBLE else View.GONE
+        hint.visibility = if (shouldShowVoiceHint()) View.VISIBLE else View.GONE
+        if (!pageDragging && !pageSpringRunning) resizeCharacter(false)
     }
 
     fun showNotice(value: String) {
@@ -1411,8 +1781,11 @@ internal class MuseScreen(
 
     fun setHistoryState(hasHistory: Boolean, canClear: Boolean) {
         hasHistoryNow = hasHistory
-        // Local change: in simple mode the clear button lives on the conversation page only.
-        clearHistory.visibility = if (hasHistory && (!simple || readerOpen)) View.VISIBLE else View.GONE
+        // In simple mode the clear button lives on the conversation page only.
+        if (!pageDragging && !pageSpringRunning) {
+            clearHistory.visibility = if (hasHistory && (!simple || (readerOpen && scroll.scrollY < dp(24)))) View.VISIBLE
+                else if (simple) View.INVISIBLE else View.GONE
+        }
         clearHistory.isEnabled = canClear
         clearHistory.alpha = if (canClear) 1f else .35f
     }
@@ -1420,8 +1793,10 @@ internal class MuseScreen(
     private fun atBottom() = scroll.scrollY >= (message.height + scroll.paddingBottom - scroll.height).coerceAtLeast(0) - dp(2)
 
     private fun updateLatestButton() {
-        latest.visibility = if (conversation && scroll.isShown && (!atBottom() || (readingText != null && readingPaused))) View.VISIBLE else View.GONE
-        if (simple) clearHistory.visibility = if (hasHistoryNow && readerOpen && scroll.scrollY < dp(24)) View.VISIBLE else View.GONE
+        if (pageDragging || pageSpringRunning) return
+        val hidden = if (simple) View.INVISIBLE else View.GONE
+        latest.visibility = if (conversation && scroll.isShown && (!atBottom() || (readingText != null && readingPaused))) View.VISIBLE else hidden
+        if (simple) clearHistory.visibility = if (hasHistoryNow && readerOpen && scroll.scrollY < dp(24)) View.VISIBLE else View.INVISIBLE
     }
 
     fun jumpToLatest() {
@@ -1465,7 +1840,7 @@ internal class MuseScreen(
                 indicator == Phase.LISTENING -> captionNote("") // the red listening badge says it
                 last == null -> captionNote("")
                 // The Charm's captions: the reply appears under the avatar a few lines at a time, in step
-                // with the voice. captionReply is idempotent per text, so renders don't restart it.
+                // with the voice. captionReply is idempotent per text, so a re-render does not restart it.
                 last.answer.isNotBlank() -> captionReply(last.answer)
                 else -> captionNote("")
             }
@@ -1483,7 +1858,7 @@ internal class MuseScreen(
             if (simple) { // a bubble per message, no name labels
                 val original = body
                 @Suppress("NAME_SHADOWING") val body: CharSequence = if (body.contains("[[") || body.contains("](sandbox:") || body.contains("http")) SpannableStringBuilder(body).also { b ->
-                    // Links: our own marker, Markdown links, then bare addresses. Each becomes underlined text to tap.
+                    // Links: this app's marker, then Markdown links, then bare addresses. Each becomes tappable text.
                     linkMarker.findAll(b.toString()).toList().asReversed().forEach { m ->
                         val label = "\n" + m.groupValues[2] + " \u203A"
                         b.replace(m.range.first, m.range.last + 1, label)
@@ -1546,7 +1921,7 @@ internal class MuseScreen(
                 val before = transcript.length
                 if (!(active && indicator == Phase.LISTENING) && (words.isNotBlank() || active || turn.replies.isEmpty())) section("Muse", formatMuseAnswer(words.ifBlank { "…" }), orange)
                 if (index == history.lastIndex && words.isNotBlank()) {
-                    // Words that have only just arrived are faint for a moment, then firm up.
+                    // Words that have only arrived are faint for a moment, then firm up.
                     val fresh = if (words.length > freshText.length && words.startsWith(freshText) && freshText.isNotEmpty()) words.length - freshText.length else 0
                     freshText = words
                     if (fresh > 0 && !firming && transcript.length - before > 4) {
@@ -1662,7 +2037,7 @@ internal class MuseScreen(
         canvas.drawCircle(x - r, y - r, r * .36f, markPaint); canvas.drawCircle(x + r, y - r, r * .36f, markPaint)
         markPaint.style = Paint.Style.STROKE
     }
-    /** Muse is busy with a turn: show its own working clip until the reply is in. */
+    /** Muse is busy: show the working clip until the reply is in. */
     fun setWorking(on: Boolean) { if (working != on) { working = on; if (on) { workingSince = android.os.SystemClock.uptimeMillis(); holdChat(6000) }; refreshAvatar(); requestLayout(); invalidate() } }
 
     /** Re-derive every surface from the Muse's colour without rebuilding the activity. */
@@ -1678,14 +2053,16 @@ internal class MuseScreen(
         invalidate()
     }
 
-    /** Local addition: show the synced still and the clip that fits the current state. */
+    /** Show the synced still and the clip that fits the current state. */
     fun refreshAvatar() {
         readTheme()
         avatar.setStill(AvatarSync.still(context))
         val idle = AvatarSync.clip(context, "idle")
         val busy = avatarPhase == Phase.THINKING || (working && avatarPhase != Phase.LISTENING && avatarPhase != Phase.SPEAKING)
         val clip = if (busy) AvatarSync.clip(context, "working") ?: idle else idle
-        avatarVideo.visibility = if (clip == null || page >= 1) View.GONE else View.VISIBLE
+        avatarHasClip = clip != null
+        val visible = clip != null && if (pageDragging || pageSpringRunning) pagePos < 0.999f else page < 1
+        avatarVideo.visibility = if (clip == null) View.GONE else if (visible) View.VISIBLE else View.INVISIBLE
         avatarVideo.play(clip)
     }
 
@@ -1716,10 +2093,10 @@ internal class MuseScreen(
             Phase.LISTENING -> "Muse is listening. Release to send."
             Phase.THINKING -> "Muse is thinking."
             Phase.SPEAKING -> "Muse is speaking. Hold to interrupt and talk."
-            Phase.QUIET -> "Muse. Hold to talk, then release to send. Tap for device controls."
+            Phase.QUIET -> if (simple) "Muse. Hold the side button to talk. Tap to pet." else "Muse. Hold to talk, then release to send. Tap for device controls."
         }
         if (phase != Phase.QUIET) {
-            if (!conversation && message.text.isBlank()) message.text = "Speak, then release the side button."
+            if (!simple && !conversation && message.text.isBlank()) message.text = "Speak, then release the side button."
             showConversationArea()
         }
     }
@@ -1731,8 +2108,9 @@ internal class MuseScreen(
 
     private fun showConversationArea() {
         conversation = true
-        scroll.visibility = if (simple && !readerOpen) View.GONE else View.VISIBLE
         hint.visibility = View.GONE
+        if (pageDragging || pageSpringRunning) return
+        scroll.visibility = if (simple && !readerOpen) View.INVISIBLE else View.VISIBLE
         resizeCharacter(!simple || readerOpen)
     }
 
@@ -1752,7 +2130,7 @@ internal class MuseScreen(
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (locked) return true
         if (overlay != null) return super.dispatchTouchEvent(event)
-        if (page == 0 && !musicPill.isEmpty) {
+        if (page == 0 && !pageDragging && !pageSpringRunning && !musicPill.isEmpty) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) { musicDown = musicPill.contains(event.x, event.y); musicDownX = event.x; musicDownY = event.y }
             if (musicDown) {
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
@@ -1766,21 +2144,128 @@ internal class MuseScreen(
                 return true
             }
         }
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) hideVolume()
-        controlsGesture.onTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) onActivity()
-        if (simple) pageGesture.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            hideVolume()
+            onActivity()
+        }
+        if (simple) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchPetted = false
+                    dragAxis = DragAxis.NONE
+                    caughtMidFlight = false
+                    activePointerId = event.getPointerId(0)
+                    dragDownX = event.x
+                    dragDownY = event.y
+                    recycleVelocityTracker()
+                    velocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
+                    if (pageSpringRunning) {
+                        if (kotlin.math.abs(pagePos - pageSpringTargetSlot) < 0.08f) {
+                            finishHorizontalTransition(pageSpringTargetSlot)
+                        } else {
+                            // Catch the moving page right where it is on screen.
+                            stopPageSpring()
+                            dragAxis = DragAxis.HORIZONTAL
+                            pageDragging = true
+                            caughtMidFlight = true
+                            dragOriginPos = pagePos
+                            dragStartX = event.x
+                            return true
+                        }
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    velocityTracker?.addMovement(event)
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx >= 0) {
+                        val x = event.getX(idx)
+                        val y = event.getY(idx)
+                        if (dragAxis == DragAxis.NONE && canHorizontalSwipe()) {
+                            val adx = kotlin.math.abs(x - dragDownX)
+                            val ady = kotlin.math.abs(y - dragDownY)
+                            val horizontalSlop = if (page == 0) touchSlop.toFloat() else touchSlop * 1.1f
+                            val horizontalRatio = if (page == 0) 1.15f else 1.35f
+                            if (adx > horizontalSlop && adx > ady * horizontalRatio) {
+                                dragAxis = DragAxis.HORIZONTAL
+                                pageDragging = true
+                                caughtMidFlight = false
+                                dragStartSlot = PageSwipePhysics.slotForPage(page) ?: 0
+                                dragOriginPos = dragStartSlot.toFloat()
+                                pagePos = dragOriginPos
+                                dragStartX = x
+                                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                                controlsGesture.onTouchEvent(cancel)
+                                pageGesture.onTouchEvent(cancel)
+                                super.dispatchTouchEvent(cancel)
+                                cancel.recycle()
+                                beginHorizontalTransition()
+                            } else if (ady > touchSlop && ady >= adx) {
+                                dragAxis = DragAxis.VERTICAL
+                            }
+                        }
+                        if (dragAxis == DragAxis.HORIZONTAL) {
+                            val rawPos = dragOriginPos - (x - dragStartX) / width.coerceAtLeast(1).toFloat()
+                            pagePos = PageSwipePhysics.rubberBand(rawPos)
+                            applyPageVisuals()
+                            return true
+                        }
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val liftedIndex = event.actionIndex
+                    if (event.getPointerId(liftedIndex) == activePointerId) {
+                        val nextIndex = if (liftedIndex == 0) 1 else 0
+                        activePointerId = event.getPointerId(nextIndex)
+                        dragDownX = event.getX(nextIndex)
+                        dragDownY = event.getY(nextIndex)
+                        if (dragAxis == DragAxis.HORIZONTAL) {
+                            dragStartX = event.getX(nextIndex)
+                            dragOriginPos = pagePos
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragAxis == DragAxis.HORIZONTAL) {
+                        velocityTracker?.addMovement(event)
+                        velocityTracker?.computeCurrentVelocity(1000, maxFlingVelocity.toFloat())
+                        val vx = velocityTracker?.getXVelocity(activePointerId) ?: 0f
+                        val vPos = if (width > 0) -vx / width.toFloat() else 0f
+                        val startSlot = PageSwipePhysics.slotForPage(page) ?: 0
+                        val targetSlot = when {
+                            event.actionMasked == MotionEvent.ACTION_CANCEL -> startSlot
+                            caughtMidFlight -> PageSwipePhysics.resolveCaughtTarget(pagePos, vPos)
+                            else -> PageSwipePhysics.resolveTarget(dragStartSlot, pagePos, vPos)
+                        }
+                        pageDragging = false
+                        dragAxis = DragAxis.NONE
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        recycleVelocityTracker()
+                        if (targetSlot != startSlot) MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
+                        startPageSpring(targetSlot, if (event.actionMasked == MotionEvent.ACTION_CANCEL) 0f else vPos)
+                        return true
+                    }
+                    dragAxis = DragAxis.NONE
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    recycleVelocityTracker()
+                }
+            }
+        }
+        // The Today page owns its long presses: its cards open their own settings.
+        if (page != 4) controlsGesture.onTouchEvent(event)
+        if (simple && dragAxis != DragAxis.HORIZONTAL) pageGesture.onTouchEvent(event)
         return super.dispatchTouchEvent(event)
     }
 
     /** Size and top of the avatar's square box for the current page, text and conversation state. */
-    private fun avatarBox(w: Float, h: Float): IntArray {
+    private fun avatarBox(w: Float, h: Float): IntArray = avatarBoxFor(w, h, push, compact)
+
+    private fun avatarBoxFor(w: Float, h: Float, pushValue: Float, compactValue: Float): IntArray {
         val small = min(w * .32f, h * .25f)
         val activeTop = h * .045f
         if (!simple) {
             val large = min(w * .88f, h * .68f)
             val idleTop = (h - large) / 2 - h * .025f
-            return intArrayOf((large + (small - large) * compact).toInt(), (idleTop + (activeTop - idleTop) * compact).toInt())
+            return intArrayOf((large + (small - large) * compactValue).toInt(), (idleTop + (activeTop - idleTop) * compactValue).toInt())
         }
         // Standby: the square clip fills the screen's height, top to bottom; its empty sides run off the edges.
         // The working clip is a wide scene (Muse at a laptop), so it is shown whole instead of cropped at the sides.
@@ -1788,11 +2273,11 @@ internal class MuseScreen(
         val fullTop = (h - full) / 2
         val down = min(w, h) * .80f                // moved down under the text
         val downTop = h - down - dp(2)
-        val base = full + (down - full) * push
-        val baseTop = fullTop + (downTop - fullTop) * push
+        val base = full + (down - full) * pushValue
+        val baseTop = fullTop + (downTop - fullTop) * pushValue
         // The conversation, as on the Charm: bubbles above, the Muse small at the bottom centre.
         val chatTop = h - small - dp(6)
-        return intArrayOf((base + (small - base) * compact).toInt(), (baseTop + (chatTop - baseTop) * compact).toInt())
+        return intArrayOf((base + (small - base) * compactValue).toInt(), (baseTop + (chatTop - baseTop) * compactValue).toInt())
     }
     private val videoFill get() = if (simple) 1f else AVATAR_VIDEO_FILL
 
@@ -1854,6 +2339,16 @@ internal class MuseScreen(
         clearHistory.layout(width - dp(62), dp(14), width - dp(14), dp(62))
         latest.layout((width - dp(48)) / 2, height - dp(68), (width + dp(48)) / 2, height - dp(20))
         volume.layout(0, 0, width, height)
+        if (pageDragging || pageSpringRunning) {
+            applyPageVisuals()
+        } else if (avatarTransformPendingReset) {
+            avatarTransformPendingReset = false
+            for (view in listOf<View>(avatar, avatarVideo)) {
+                view.scaleX = 1f; view.scaleY = 1f
+                view.translationX = 0f; view.translationY = 0f
+            }
+            avatar.compact = compact
+        }
         updateLatestButton()
     }
 
@@ -1874,9 +2369,26 @@ internal class MuseScreen(
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if (!simple) return
-        drawSparkles(canvas)
-        if (page == 0 && overlay == null) { drawHearts(canvas); drawCharge(canvas); if (!locked) { drawMusic(canvas); drawPills(canvas) }; drawLock(canvas) }
-        if (page == 0 && avatarPhase == Phase.LISTENING) drawListening(canvas)
+        val activeHorizontal = pageDragging || pageSpringRunning
+        val drawMuse = overlay == null && (if (activeHorizontal) kotlin.math.abs(pagePos) < 0.999f else page == 0)
+        if (drawMuse) {
+            val shift = if (activeHorizontal) -pagePos * width else 0f
+            val clipped = activeHorizontal && kotlin.math.abs(pagePos) > 0.001f
+            if (clipped) {
+                canvas.save()
+                val clipLeft = if (pagePos < 0f && conversation) (-pagePos * width).coerceIn(0f, width.toFloat()) else 0f
+                val clipRight = if (pagePos > 0f) ((1f - pagePos) * width).coerceIn(0f, width.toFloat()) else width.toFloat()
+                canvas.clipRect(clipLeft, 0f, clipRight, height.toFloat())
+                canvas.translate(shift, 0f)
+            }
+            drawHearts(canvas); drawCharge(canvas)
+            if (!locked) { drawMusic(canvas); drawPills(canvas) }
+            drawLock(canvas)
+            if (avatarPhase == Phase.LISTENING) drawListening(canvas)
+            if (clipped) canvas.restore()
+        } else if (overlay != null && page == 0 && !activeHorizontal && avatarPhase == Phase.LISTENING) {
+            drawListening(canvas)
+        }
     }
     /** The red waveform badge and microphone the Charm shows while it listens. */
     private fun drawListening(canvas: Canvas) {
@@ -1908,8 +2420,17 @@ internal class MuseScreen(
 
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
         val drawn = super.drawChild(canvas, child, drawingTime)
-        if (child === scroll && latest.visibility == View.VISIBLE)
-            canvas.drawRect(0f, height - dp(100).toFloat(), width.toFloat(), height.toFloat(), latestFade)
+        if (child === scroll && latest.visibility == View.VISIBLE) {
+            val tx = scroll.translationX
+            if (tx != 0f) {
+                canvas.save()
+                canvas.translate(tx, 0f)
+                canvas.drawRect(0f, height - dp(100).toFloat(), width.toFloat(), height.toFloat(), latestFade)
+                canvas.restore()
+            } else {
+                canvas.drawRect(0f, height - dp(100).toFloat(), width.toFloat(), height.toFloat(), latestFade)
+            }
+        }
         if (child === scroll && scroll.scrollY > 0 && !simple) {
             // Cover clipped glyphs at the edge before fading into the readable transcript.
             canvas.drawRect(0f, scroll.top.toFloat(), width.toFloat(), scroll.top + dp(24).toFloat(), transcriptFade)
@@ -1917,7 +2438,16 @@ internal class MuseScreen(
         return drawn
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (simple && !summaryPanelReady) post(warmSummary)
+    }
+
     override fun onDetachedFromWindow() {
+        removeCallbacks(warmSummary)
+        cancelHorizontalTransition()
+        animate().cancel()
+        translationX = 0f
         transition?.cancel()
         hideVolume()
         super.onDetachedFromWindow()
@@ -2090,7 +2620,7 @@ internal class MuseScreen(
         var compact = 0f
         var phase = Phase.QUIET
             set(value) { field = value; invalidate() }
-        // Shown only until the account's own avatar has been fetched: a plain soft disc, no bundled artwork.
+        // Only until the account's avatar is fetched: a plain soft disc, no bundled artwork.
         private val builtIn = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888).also { blank ->
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             paint.shader = android.graphics.RadialGradient(120f, 104f, 120f, Color.rgb(96, 104, 120), Color.rgb(44, 48, 58), android.graphics.Shader.TileMode.CLAMP)

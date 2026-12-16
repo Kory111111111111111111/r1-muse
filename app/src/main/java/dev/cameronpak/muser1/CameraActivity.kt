@@ -1,11 +1,9 @@
 package dev.cameronpak.muser1
 
 import android.Manifest
-import android.app.Activity
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.hardware.Camera
 import android.os.Bundle
 import android.os.SystemClock
@@ -16,7 +14,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Local-only camera. Captures are held in memory until the user explicitly saves them. */
+/** Camera lives here only. A capture stays in memory until the user saves it. */
 @Suppress("DEPRECATION")
 class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
     private var camera: Camera? = null
@@ -53,8 +51,9 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun button(text: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
         this.text = text; textSize = 12f; isAllCaps = false
+        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-        setPadding(dp(10), 0, dp(10), 0); elevation = 0f; stateListAnimator = null
+        setPadding(dp(8), 0, dp(8), 0); elevation = 0f; stateListAnimator = null
         val accent = MuseTheme.accentBright(this@CameraActivity)
         fun shape(color: Int) = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = dp(24).toFloat(); setColor(color)
@@ -67,7 +66,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         }
         background = android.graphics.drawable.InsetDrawable(states, dp(3), dp(8), dp(3), dp(8))
         setTextColor(android.content.res.ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(MuseTheme.inkMuted, if (primary) MuseTheme.onAccent(accent) else MuseTheme.ink)))
-        setOnClickListener { action() }
+        setOnClickListener { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); action() }
     }
     private fun selectFacing(facing: Int) {
         if (!resumed || busy || jpeg != null) return
@@ -97,11 +96,18 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         photo = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE }
         preview.addView(surface, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         preview.addView(photo, FrameLayout.LayoutParams(-1, -1))
-        // Local change: the preview fills the screen behind the controls; this spacer keeps their places.
+        // The preview fills the screen behind the controls. This spacer keeps their places.
         root.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
         frame.addView(preview, FrameLayout.LayoutParams(-1, -1))
-        info = TextView(this).apply { textSize = 11f; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER; setPadding(dp(8), dp(4), dp(8), dp(4)) }
-        root.addView(info, LinearLayout.LayoutParams(-1, dp(44)))
+        info = TextView(this).apply {
+            textSize = 12f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat(); setColor(MuseTheme.alpha(MuseTheme.background, 180))
+            }
+            visibility = View.GONE
+        }
+        root.addView(info, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(4) })
         photoTools = LinearLayout(this).apply { gravity = Gravity.CENTER }
         translatePhoto = button(t("사진 속 글자 번역", "写真の文字を翻訳", "Translate photo text")) { choosePhotoLanguage() }
         photoTools.addView(translatePhoto, LinearLayout.LayoutParams(dp(220), dp(48)))
@@ -115,10 +121,10 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
                 ?: when(UiText.language(this)){DisplayLanguage.JA->InputLanguage.JAPANESE;DisplayLanguage.EN->InputLanguage.ENGLISH;else->InputLanguage.KOREAN}
             askMuse(intent.getStringExtra("hunt_prompt"),language)
         }
-        bottom.addView(ask, LinearLayout.LayoutParams(dp(116), dp(48)))
-        bottom.addView(retake, LinearLayout.LayoutParams(dp(100), dp(48)))
-        bottom.addView(capture, LinearLayout.LayoutParams(dp(120), dp(48)))
-        bottom.addView(save, LinearLayout.LayoutParams(dp(112), dp(48)))
+        bottom.addView(ask, LinearLayout.LayoutParams(0, dp(48), 1f))
+        bottom.addView(retake, LinearLayout.LayoutParams(0, dp(48), 1f))
+        bottom.addView(capture, LinearLayout.LayoutParams(dp(140), dp(48)))
+        bottom.addView(save, LinearLayout.LayoutParams(0, dp(48), 1f))
         root.addView(bottom)
         frame.addView(root, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
@@ -144,10 +150,15 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
     override fun surfaceCreated(holder: SurfaceHolder) { surfaceReady = true; openCamera() }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
     override fun surfaceDestroyed(holder: SurfaceHolder) { surfaceReady = false; releaseCamera() }
+    private fun setNotice(text: String?) {
+        val trimmed = text?.trim().orEmpty()
+        info.text = trimmed
+        info.visibility = if (trimmed.isEmpty()) View.GONE else View.VISIBLE
+    }
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         if (code == 10 && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) openCamera()
-        else info.text = t("카메라 권한이 필요합니다.", "カメラの権限が必要です。", "Camera permission is required.")
+        else setNotice(t("카메라 권한이 필요합니다.", "カメラの権限が必要です。", "Camera permission required."))
     }
     private fun showPreview() {
         surface.visibility = View.VISIBLE; photo.visibility = View.GONE
@@ -155,7 +166,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         capture.visibility = View.VISIBLE; capture.isEnabled = camera != null
         retake.visibility = View.GONE; save.visibility = View.GONE; ask.visibility = View.GONE
         switchCamera.isEnabled = true
-        info.text = t("휠: 전면·후면 전환 · 측면 버튼: 촬영", "ホイール: 前面・背面 · サイド: 撮影", "Wheel: front/back · Side button: capture")
+        setNotice(null)
     }
     private fun openCamera() {
         if (!resumed || !surfaceReady || camera != null || jpeg != null || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
@@ -185,11 +196,11 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
             val front = details.facing == Camera.CameraInfo.CAMERA_FACING_FRONT
             switchCamera.text = if (front) t("후면 ↻", "背面 ↻", "Back ↻") else t("전면 ↻", "前面 ↻", "Front ↻")
             switchCamera.contentDescription = if (front) t("후면 카메라로 전환", "背面カメラに切替", "Switch to back camera") else t("전면 카메라로 전환", "前面カメラに切替", "Switch to front camera")
-            info.text = t("휠: 전면·후면 전환 · 측면 버튼: 촬영", "ホイール: 前面・背面 · サイド: 撮影", "Wheel: front/back · Side button: capture")
+            setNotice(null)
         } catch (_: Exception) {
             opened?.release(); camera = null; capture.isEnabled = false
             switchCamera.text = t("다른 카메라 ↻", "別のカメラ ↻", "Switch ↻")
-            info.text = t("카메라를 열 수 없습니다. 다시 열어 주세요.", "カメラを開けません。開き直してください。", "Camera unavailable. Reopen this screen.")
+            setNotice(t("카메라를 열 수 없습니다.", "カメラを開けません。", "Camera unavailable."))
         }
     }
     private fun releaseCamera() { camera?.release(); camera = null; busy = false }
@@ -202,14 +213,14 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
             active.takePicture(null, null, Camera.PictureCallback { data, _ ->
                 if (!resumed) return@PictureCallback
                 busy = false
-                if (data == null || data.size > 12_000_000) { info.text = t("촬영 실패", "撮影失敗", "Capture failed"); releaseCamera(); openCamera(); return@PictureCallback }
+                if (data == null || data.size > 12_000_000) { setNotice(t("촬영 실패", "撮影失敗", "Capture failed")); releaseCamera(); openCamera(); return@PictureCallback }
                 jpeg = data; releaseCamera()
                 val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = 2 })
                 val orientation = runCatching { android.media.ExifInterface(java.io.ByteArrayInputStream(data)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1) }.getOrDefault(1)
                 val degrees = when (orientation) { 6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f }
                 photo.setImageBitmap(if (bitmap != null && degrees != 0f) android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, android.graphics.Matrix().apply { postRotate(degrees) }, true) else bitmap)
                 photo.visibility = View.VISIBLE; surface.visibility = View.GONE
-                capture.visibility = View.GONE; retake.visibility = View.VISIBLE; save.visibility = View.VISIBLE; save.isEnabled = true; ask.visibility = View.VISIBLE; ask.isEnabled = true
+                capture.visibility = View.GONE; retake.visibility = View.VISIBLE; retake.isEnabled = true; save.visibility = View.VISIBLE; save.isEnabled = true; ask.visibility = View.VISIBLE; ask.isEnabled = true
                 photoTools.visibility = View.VISIBLE; translatePhoto.isEnabled = true
                 if(intent.hasExtra("hunt_prompt")) {
                     val lang=InputLanguage.entries.firstOrNull{it.name==intent.getStringExtra("hunt_language") && it!=InputLanguage.AUTO} ?: InputLanguage.KOREAN
@@ -218,9 +229,9 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
                     intent.removeExtra("translate_photo")
                     choosePhotoLanguage()
                 }
-                info.text = t("Muse에 사진을 보내 질문하거나 기기에 저장하세요.", "Museに写真で質問、または端末に保存。", "Ask Muse about this photo, or save it locally.")
+                setNotice(null)
             })
-        } catch (_: Exception) { releaseCamera(); openCamera(); info.text = t("촬영 실패", "撮影失敗", "Capture failed") }
+        } catch (_: Exception) { releaseCamera(); openCamera(); setNotice(t("촬영 실패", "撮影失敗", "Capture failed")) }
     }
     private fun choosePhotoLanguage() {
         if (busy || jpeg == null) return
@@ -235,7 +246,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         DisplayLanguage.KO -> InputLanguage.KOREAN; DisplayLanguage.JA -> InputLanguage.JAPANESE; DisplayLanguage.EN -> InputLanguage.ENGLISH }) {
         val data = jpeg ?: return
         if (busy) return
-        // Local change: in simple mode one tap sends the photo at once, as on the Charm; anything more is asked by voice.
+        // In simple mode one tap sends the photo at once. Anything more is asked by voice.
         if (preset == null && getSharedPreferences("gadget_ui", MODE_PRIVATE).getBoolean("simple", true) && !intent.hasExtra("hunt_prompt")) {
             sendPhoto(data, t("이 사진에 무엇이 보이는지 간단히 알려 줘.", "この写真に何が写っているか簡単に教えて。", "What is this? Tell me briefly what you see."), replyLanguage)
             return
@@ -247,7 +258,6 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         }
         MuseAlertDialogBuilder(this)
             .setTitle(t("사진으로 Muse에 질문", "写真でMuseに質問", "Ask Muse about photo"))
-            .setMessage(t("사진과 질문이 Muse로 전송됩니다.", "写真と質問をMuseに送信します。", "The photo and question will be sent to Muse."))
             .setView(input)
             .setNegativeButton(t("취소", "キャンセル", "Cancel"), null)
             .setPositiveButton(t("보내기", "送信", "Send")) { _, _ -> sendPhoto(data, input.text.toString().trim(), replyLanguage) }.show()
@@ -255,7 +265,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
     private fun sendPhoto(data: ByteArray, question: String, replyLanguage: InputLanguage) {
                 if (question.isBlank()) return
                 busy = true; translatePhoto.isEnabled = false; ask.isEnabled = false; retake.isEnabled = false; save.isEnabled = false
-                info.text = t("사진 준비 중…", "写真を準備中…", "Preparing photo…")
+                setNotice(t("사진 준비 중…", "写真を準備中…", "Preparing photo…"))
                 Thread {
                     val compressed = runCatching {
                         val decoded = checkNotNull(BitmapFactory.decodeByteArray(data, 0, data.size))
@@ -278,7 +288,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
                         if (isDestroyed || !resumed) return@runOnUiThread
                         if (compressed == null) {
                             translatePhoto.isEnabled = true; ask.isEnabled = true; retake.isEnabled = true; save.isEnabled = true
-                            info.text = t("사진 준비 실패. 다시 촬영해 주세요.", "写真の準備に失敗しました。撮り直してください。", "Photo preparation failed. Retake the photo.")
+                            setNotice(t("사진 준비 실패", "写真の準備に失敗しました", "Photo preparation failed"))
                         } else {
                             PhotoQuestion.pending = PhotoQuestion.Request(compressed, question, replyLanguage)
                             finish()
@@ -307,7 +317,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
             if (!success) uri?.let { runCatching { contentResolver.delete(it, null, null) } }
             runOnUiThread {
                 busy = false
-                if (!isDestroyed) { save.isEnabled = !success; info.text = if (success) t("사진 저장 완료", "写真を保存しました", "Photo saved") else t("저장 실패", "保存失敗", "Save failed") }
+                if (!isDestroyed) { save.isEnabled = !success; setNotice(if (success) t("사진 저장 완료", "写真を保存しました", "Photo saved") else t("저장 실패", "保存失敗", "Save failed")) }
             }
         }.start()
     }
@@ -332,7 +342,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
             val height = MeasureSpec.getSize(heightMeasureSpec)
-            // Local change: cover the whole area and let the overflow be cropped, instead of a small fitted box.
+            // Cover the whole area and crop the overflow, rather than fit a small box inside it.
             if (width.toFloat() / height > ratio) setMeasuredDimension(width, (width / ratio).toInt())
             else setMeasuredDimension((height * ratio).toInt(), height)
         }

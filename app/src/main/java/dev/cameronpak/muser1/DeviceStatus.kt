@@ -3,7 +3,7 @@ package dev.cameronpak.muser1
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Builds the read-only payload returned to Muse when it invokes `device.status`. */
+/** The payload Muse gets back from `device.status`. Nothing here is writable. */
 internal object DeviceStatusFormatter {
     fun build(
         batteryPercent: Int,

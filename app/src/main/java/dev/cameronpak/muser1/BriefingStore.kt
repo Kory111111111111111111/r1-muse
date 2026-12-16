@@ -66,17 +66,26 @@ internal object BriefingParser {
     }
 
     /**
-     * A reply that could be a briefing: bullets, label lines, several lines, or real substance.
-     * A short plain sentence is Muse's holding reply ("give me a second"), which the refresh flow
-     * must keep waiting past instead of storing as today's briefing.
+     * True for a reply that could be a briefing: bullets, label lines, several lines, real text.
+     * A short plain sentence is usually Muse's holding reply ("give me a second"), and refresh
+     * keeps waiting past it instead of storing it.
      */
     fun isBriefingCandidate(text: String): Boolean {
         val lines = text.replace("\r\n", "\n").split('\n').map { it.trim() }.filter { it.isNotBlank() }
-        if (lines.isEmpty()) return false
+        if (lines.isEmpty() || isCommandTalk(text)) return false
         if (lines.any { bulletPrefix.containsMatchIn(it) }) return true
         if (lines.any { it.indexOf(':') in 2..36 && it.indexOf(':') + 1 < it.length }) return true
         return lines.size >= 2 || text.length >= 120
     }
+
+    /**
+     * Muse writing about this device's own commands instead of writing a briefing. That text is
+     * a note to the owner, never briefing content, so it is neither shown nor stored as one.
+     */
+    fun isCommandTalk(text: String): Boolean =
+        text.contains("display.show_", ignoreCase = true) ||
+            text.contains("command set", ignoreCase = true) ||
+            text.contains("gadget command", ignoreCase = true)
 
     /** Fallback when Muse replies in plain text without invoking display.show_briefing. */
     fun fromPlainText(text: String, nowMs: Long = System.currentTimeMillis()): BriefingSnapshot? {
@@ -170,8 +179,19 @@ internal fun decodeBriefing(raw: String): BriefingSnapshot? = runCatching {
 }.getOrNull()
 
 internal object BriefingPrompts {
-    fun refresh(): String =
-        "Silently refresh my Today's Briefing on the Rabbit r1. Call display.show_briefing with a concise headline and 3 to 5 items (tag, title, detail, follow_up) covering what matters today (schedule, reminders, weather, or recent context). Keep it concise and do not ask follow-up questions."
+    /**
+     * Muse has no clock of its own, so every refresh carries this device's date. Without it a
+     * briefing written on Tuesday was still headed "Tuesday" on Saturday.
+     */
+    fun refresh(now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): String = buildString {
+        append("Silently refresh my Today's Briefing on the Rabbit r1. ")
+        append("The device's own date and time right now is ")
+        append(now.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy, H:mm", java.util.Locale.US)))
+        append(" (" ).append(now.zone.id).append("). Use that date to decide what matters today. ")
+        append("The device draws the date and the weekday itself, so do not name any weekday in the headline or the items, and never state a different day. ")
+        append("Always finish by calling display.show_briefing; it is registered and it works. Do not reply with text about this device or about the command itself. ")
+        append("Give it a concise headline and 3 to 5 items (tag, title, detail, follow_up) covering what matters today (schedule, reminders, weather, or recent context). Keep it concise and do not ask follow-up questions.")
+    }
 
     fun askToUpdateItem(current: BriefingSnapshot?, item: BriefingItem): String = buildString {
         append("I want to update or fix this outdated item on my Today's Briefing hub: ")

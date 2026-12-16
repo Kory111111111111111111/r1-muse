@@ -19,17 +19,17 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 
-/** Local addition: exists only so Android lets this app see and steer what is playing (notification access). */
+/** Exists only to hold notification access, which is how Android lets an app see and steer playback. */
 class MusicListener : NotificationListenerService()
 
-/** What is playing on this device, from Android's media sessions. Empty until notification access is granted. */
+/** What is playing, from Android's media sessions. Empty until notification access is granted. */
 internal class MusicWatch(private val context: Context, private val onChange: () -> Unit) {
     var title = ""; private set
     var artist = ""; private set
     var art: Bitmap? = null; private set
     var playing = false; private set
     var position = 0f; private set          // 0..1 through the track
-    /** The icon of the app that is playing (YouTube Music, Spotify, ...), so the pill shows the real source. */
+    /** Icon of the playing app (YouTube Music, Spotify, ...) for the pill. */
     var appIcon: Bitmap? = null; private set
     private var iconFor = ""
     private fun readIcon(name: String?) {
@@ -78,27 +78,34 @@ internal class MusicWatch(private val context: Context, private val onChange: ()
     fun previous() { controller?.transportControls?.skipToPrevious() }
     /** Test aid: a track that is not really playing, to look at the card. */
     fun fake(name: String, by: String, picture: Bitmap?) { title = name; artist = by; art = picture; playing = true; position = .35f; onChange() }
-    /** The card's colours, taken from the cover: a pale ground, a strong control colour and a dark ink. */
+    /** Pale ground, strong control colour and dark ink, all pulled from the cover. */
+    private var cachedColoursArt: Bitmap? = null
+    private var cachedColours: IntArray? = null
     fun colours(): IntArray {
+        val currentArt = art
+        cachedColours?.let { if (cachedColoursArt === currentArt) return it }
         val hsv = floatArrayOf(210f, .5f, 1f)
-        art?.let { picture ->
+        currentArt?.let { picture ->
             val small = Bitmap.createScaledBitmap(picture, 12, 12, true)
             var best = 0f
             for (y in 0 until 12) for (x in 0 until 12) { val c = FloatArray(3); Color.colorToHSV(small.getPixel(x, y), c)
                 val weight = c[1] * c[2]; if (weight > best) { best = weight; hsv[0] = c[0] } }
             if (small !== picture) small.recycle()
         }
-        return intArrayOf(Color.HSVToColor(floatArrayOf(hsv[0], .26f, 1f)), Color.HSVToColor(floatArrayOf(hsv[0], .78f, .96f)), Color.HSVToColor(floatArrayOf(hsv[0], .7f, .34f)))
+        return intArrayOf(Color.HSVToColor(floatArrayOf(hsv[0], .26f, 1f)), Color.HSVToColor(floatArrayOf(hsv[0], .78f, .96f)), Color.HSVToColor(floatArrayOf(hsv[0], .7f, .34f))).also {
+            cachedColoursArt = currentArt; cachedColours = it
+        }
     }
 }
 
-/** The Charm's player card: cover, title, artist, and previous, pause and next joined in one shape. */
+/** Player card: cover, title, artist, and previous, pause and next joined in one shape. */
 @SuppressLint("ViewConstructor")
 internal class MusicCard(context: Context, private val music: MusicWatch, private val onBack: () -> Unit) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val clip = Path(); private val box = RectF()
     private fun dp(value: Float) = value * resources.displayMetrics.density
+    private var downX = 0f
     private var downY = 0f
     init { defaultFocusHighlightEnabled = false }
     private fun centres() = floatArrayOf(width / 2f - dp(104f), width / 2f, width / 2f + dp(104f))
@@ -151,10 +158,11 @@ internal class MusicCard(context: Context, private val music: MusicWatch, privat
     }
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) downY = event.y
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y }
         if (event.actionMasked == MotionEvent.ACTION_UP) {
-            if (event.y - downY > dp(70f)) { onBack(); return true }                      // swipe down
-            if (event.x < dp(96f) && event.y < dp(110f)) { onBack(); return true }
+            if (event.y - downY > dp(70f)) { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); onBack(); return true } // swipe down
+            if (kotlin.math.hypot(event.x - downX, event.y - downY) > dp(24f)) return true
+            if (event.x < dp(96f) && event.y < dp(110f)) { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); onBack(); return true }
             val xs = centres()
             if (kotlin.math.abs(event.y - controlsY) < dp(60f)) {
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)

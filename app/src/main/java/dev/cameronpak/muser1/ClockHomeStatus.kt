@@ -7,7 +7,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Read-only summary: showing the home screen must never reschedule a clock. */
+/** Read-only. Showing the home screen never touches a scheduled alarm. */
 internal object ClockHomeStatus {
     fun text(c: Context): String {
         fun t(ko: String, ja: String, en: String) = UiText.text(c, ko, ja, en)

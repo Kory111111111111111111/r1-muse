@@ -45,8 +45,8 @@ internal class SettingsRow(
 )
 
 /**
- * Local addition: the settings list, grouped into tactile inset cards with a pinned header,
- * semantic geometric icons, and distinct controls for toggles, choices, statuses, and navigation.
+ * The settings list: inset cards under a pinned header, one control per row
+ * (toggle, choice, status or navigation).
  */
 @SuppressLint("ViewConstructor")
 internal class SettingsPanel(
@@ -61,6 +61,7 @@ internal class SettingsPanel(
         overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
     }
     private val list = LinearLayout(context).apply { orientation = VERTICAL }
+    private var pendingScrollRestore: android.view.ViewTreeObserver.OnPreDrawListener? = null
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun dpf(value: Float) = value * resources.displayMetrics.density
 
@@ -75,6 +76,18 @@ internal class SettingsPanel(
     }
 
     private fun FrameLayoutParams(w: Int, h: Int) = android.widget.FrameLayout.LayoutParams(w, h)
+
+    private fun clearPendingScrollRestore() {
+        pendingScrollRestore?.let {
+            if (scroller.viewTreeObserver.isAlive) scroller.viewTreeObserver.removeOnPreDrawListener(it)
+        }
+        pendingScrollRestore = null
+    }
+
+    override fun onDetachedFromWindow() {
+        clearPendingScrollRestore()
+        super.onDetachedFromWindow()
+    }
 
     fun applyTheme(value: Int) { if (accent != value) { accent = value; rebuild() } }
     fun scrollToTop() { scroller.scrollTo(0, 0) }
@@ -92,11 +105,15 @@ internal class SettingsPanel(
         }
         val backPressed = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.rgb(40, 41, 40))
-            setStroke(dp(1).coerceAtLeast(1), MuseTheme.inkMuted)
+            setColor(MuseTheme.mix(MuseTheme.panel, MuseTheme.ink, MuseTheme.State.PRESSED))
+            setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
         }
-        val backBtn = LinearLayout(context).apply {
+        val backBtn = object : LinearLayout(context) {
+            override fun getAccessibilityClassName(): CharSequence = android.widget.Button::class.java.name
+        }.apply {
             gravity = Gravity.CENTER
+            contentDescription = "Back"
+            isFocusable = true
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_pressed), backPressed)
                 addState(intArrayOf(), backNormal)
@@ -107,10 +124,10 @@ internal class SettingsPanel(
                 onBack()
             }
         }
-        head.addView(backBtn, LayoutParams(dp(40), dp(40)))
+        head.addView(backBtn, LayoutParams(dp(48), dp(48)))
         head.addView(TextView(context).apply {
             text = heading.uppercase()
-            textSize = 14f
+            textSize = MuseTheme.Type.LABEL_LARGE
             setTextColor(MuseTheme.ink)
             setPadding(dp(14), 0, 0, 0)
             typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
@@ -124,7 +141,7 @@ internal class SettingsPanel(
     fun rebuild() {
         val kept = scroller.scrollY
         list.removeAllViews()
-        list.setPadding(dp(12), dp(4), dp(12), dp(24))
+        list.setPadding(dp(16), dp(8), dp(16), dp(24))
 
         val groups = ArrayList<Pair<String, MutableList<SettingsRow>>>()
         for (row in rows()) {
@@ -147,16 +164,17 @@ internal class SettingsPanel(
                 }, LayoutParams(dp(5), dp(5)).apply { rightMargin = dp(8) })
                 section.addView(TextView(context).apply {
                     text = groupName
-                    textSize = 10.5f
+                    textSize = MuseTheme.Type.LABEL_SMALL
                     typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
                     letterSpacing = .18f
                     isAllCaps = true
                     setTextColor(MuseTheme.inkMuted)
+                    isAccessibilityHeading = true
                 })
                 list.addView(section)
             }
 
-            val cardRadius = dpf(18f)
+            val cardRadius = dpf(MuseTheme.Shape.EXTRA_LARGE.toFloat())
             val card = LinearLayout(context).apply {
                 orientation = VERTICAL
                 background = GradientDrawable().apply {
@@ -176,7 +194,7 @@ internal class SettingsPanel(
                 if (index > 0) {
                     val divider = View(context).apply { setBackgroundColor(MuseTheme.alpha(MuseTheme.panelStroke, 95)) }
                     card.addView(divider, LayoutParams(-1, dp(1).coerceAtLeast(1)).apply {
-                        leftMargin = dp(if (row.icon.isNotEmpty()) 54 else 16)
+                        leftMargin = dp(if (row.icon.isNotEmpty()) 60 else 16)
                         rightMargin = dp(14)
                     })
                 }
@@ -186,64 +204,96 @@ internal class SettingsPanel(
             list.addView(card, LayoutParams(-1, -2))
         }
 
-        scroller.post { if (isAttachedToWindow) scroller.scrollTo(0, kept) }
+        clearPendingScrollRestore()
+        if (kept > 0) {
+            val listener = object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    clearPendingScrollRestore()
+                    if (isAttachedToWindow) scroller.scrollTo(0, kept)
+                    return true
+                }
+            }
+            pendingScrollRestore = listener
+            scroller.viewTreeObserver.addOnPreDrawListener(listener)
+        }
     }
 
     private fun buildRow(row: SettingsRow): View {
-        val line = LinearLayout(context).apply {
+        val valueText = row.value().trim()
+        val isToggle = row.kind == RowKind.TOGGLE
+        val toggleOn = isToggle && (row.checked?.invoke() ?: valueText.equals("On", ignoreCase = true))
+        val line = object : LinearLayout(context) {
+            override fun getAccessibilityClassName(): CharSequence =
+                if (isToggle) android.widget.Switch::class.java.name else android.widget.Button::class.java.name
+            override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(info)
+                if (isToggle) {
+                    info.isCheckable = true
+                    if (android.os.Build.VERSION.SDK_INT >= 36) {
+                        info.checked = if (toggleOn) android.view.accessibility.AccessibilityNodeInfo.CHECKED_STATE_TRUE
+                            else android.view.accessibility.AccessibilityNodeInfo.CHECKED_STATE_FALSE
+                    } else {
+                        @Suppress("DEPRECATION")
+                        info.isChecked = toggleOn
+                    }
+                }
+            }
+        }.apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(52)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            isFocusable = true
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
-                    setColor(MuseTheme.alpha(MuseTheme.ink, 22))
+                    setColor(MuseTheme.alpha(MuseTheme.ink, (MuseTheme.State.PRESSED * 255).toInt()))
                 })
                 addState(intArrayOf(), GradientDrawable().apply { setColor(Color.TRANSPARENT) })
             }
             setOnClickListener {
-                MuseTheme.haptic(this, if (row.kind == RowKind.TOGGLE) MuseTheme.Haptic.SELECT else MuseTheme.Haptic.TAP)
+                MuseTheme.haptic(this, if (isToggle) MuseTheme.Haptic.SELECT else MuseTheme.Haptic.TAP)
                 row.action()
-                postDelayed({ if (isAttachedToWindow) rebuild() }, 200)
+                if (row.kind == RowKind.TOGGLE || row.kind == RowKind.CHOICE) {
+                    post { if (isAttachedToWindow) rebuild() }
+                } else {
+                    postDelayed({ if (isAttachedToWindow) rebuild() }, 180)
+                }
             }
         }
 
         if (row.icon.isNotEmpty()) {
-            val isOnToggle = row.kind == RowKind.TOGGLE && (row.checked?.invoke() ?: row.value().equals("On", ignoreCase = true))
-            val iconTint = if (isOnToggle) accent else MuseTheme.ink
-            val wellColor = if (isOnToggle) MuseTheme.alpha(accent, 34) else Color.rgb(34, 35, 34)
+            val iconTint = if (toggleOn) accent else MuseTheme.ink
+            val wellColor = if (toggleOn) MuseTheme.alpha(accent, 34) else MuseTheme.panelHigh
             line.addView(
                 SettingsIconView(context, row.icon, iconTint, wellColor),
-                LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(12) },
+                LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(12) },
             )
         }
 
         line.addView(TextView(context).apply {
             text = row.title
-            textSize = 15f
+            textSize = MuseTheme.Type.BODY_LARGE
             typeface = MuseTheme.sans
             setTextColor(MuseTheme.ink)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }, LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
 
-        val valueText = row.value().trim()
         when (row.kind) {
             RowKind.TOGGLE -> {
-                val on = row.checked?.invoke() ?: valueText.equals("On", ignoreCase = true)
-                line.addView(TogglePillView(context, on, accent), LayoutParams(dp(42), dp(24)))
+                line.addView(TogglePillView(context, toggleOn, accent), LayoutParams(dp(52), dp(32)))
             }
             RowKind.CHOICE -> {
                 if (valueText.isNotEmpty()) {
                     line.addView(TextView(context).apply {
                         text = valueText
-                        textSize = 12f
+                        textSize = MuseTheme.Type.LABEL_MEDIUM
                         typeface = MuseTheme.mono
                         setTextColor(MuseTheme.ink)
                         setPadding(dp(10), dp(4), dp(10), dp(4))
                         maxLines = 1
                         background = GradientDrawable().apply {
-                            cornerRadius = dpf(10f)
-                            setColor(Color.rgb(34, 35, 34))
+                            cornerRadius = dpf(MuseTheme.Shape.SMALL.toFloat())
+                            setColor(MuseTheme.panelHigh)
                             setStroke(dp(1).coerceAtLeast(1), MuseTheme.alpha(MuseTheme.panelStroke, 170))
                         }
                     })
@@ -256,8 +306,8 @@ internal class SettingsPanel(
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(dp(9), dp(4), dp(9), dp(4))
                         background = GradientDrawable().apply {
-                            cornerRadius = dpf(10f)
-                            setColor(Color.rgb(30, 31, 30))
+                            cornerRadius = dpf(MuseTheme.Shape.SMALL.toFloat())
+                            setColor(MuseTheme.panelHighest)
                             setStroke(dp(1).coerceAtLeast(1), MuseTheme.alpha(MuseTheme.panelStroke, 140))
                         }
                     }
@@ -269,7 +319,7 @@ internal class SettingsPanel(
                     }, LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(6) })
                     badge.addView(TextView(context).apply {
                         text = valueText
-                        textSize = 11.5f
+                        textSize = MuseTheme.Type.LABEL_SMALL
                         typeface = MuseTheme.mono
                         setTextColor(if (statusColor == MuseTheme.inkMuted) MuseTheme.inkMuted else MuseTheme.ink)
                         maxLines = 1
@@ -286,7 +336,7 @@ internal class SettingsPanel(
                 if (valueText.isNotEmpty() && valueText != "\u203A") {
                     line.addView(TextView(context).apply {
                         text = valueText
-                        textSize = 13f
+                        textSize = MuseTheme.Type.BODY_MEDIUM
                         typeface = MuseTheme.sans
                         setTextColor(MuseTheme.inkMuted)
                         maxLines = 1
@@ -301,9 +351,9 @@ internal class SettingsPanel(
     private fun statusDotColor(label: String): Int {
         val lower = label.lowercase()
         return when {
-            lower == "ok" || lower == "connected" || lower == "up to date" || lower == "paired" -> Color.rgb(74, 222, 128)
+            lower == "ok" || lower == "on" || lower == "connected" || lower == "up to date" || lower == "paired" -> Color.rgb(74, 222, 128)
             lower.contains("check") || lower.contains("pair") || lower.contains("search") -> Color.rgb(251, 191, 36)
-            lower.contains("could not") || lower.contains("issue") || lower.contains("fix") || lower.contains("missing") -> Color.rgb(248, 113, 113)
+            lower == "off" || lower.contains("could not") || lower.contains("issue") || lower.contains("fix") || lower.contains("missing") -> Color.rgb(248, 113, 113)
             else -> MuseTheme.inkMuted
         }
     }
@@ -344,19 +394,23 @@ private class TogglePillView(context: Context, private val on: Boolean, private 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rect = RectF()
+    private val outline = RectF()
+    // M3 switch: a 52 x 32 track, a 24 dp thumb when on and 16 dp when off, 2 dp outline when off.
     override fun onDraw(canvas: Canvas) {
         val d = resources.displayMetrics.density
-        val pad = 1f * d
-        rect.set(pad, pad, width - pad, height - pad)
+        rect.set(0f, 0f, width.toFloat(), height.toFloat())
         val r = rect.height() / 2f
-        fill.color = if (on) accent else Color.rgb(36, 37, 36)
+        fill.color = if (on) accent else MuseTheme.mix(MuseTheme.panel, MuseTheme.panelStroke, .55f)
         canvas.drawRoundRect(rect, r, r, fill)
         if (!on) {
+            // Keep the 2 dp outline inside the 52 x 32 box instead of clipping it on the edge.
+            outline.set(d, d, width - d, height - d)
+            val outlineR = outline.height() / 2f
             stroke.color = MuseTheme.panelStroke
-            stroke.strokeWidth = 1.1f * d
-            canvas.drawRoundRect(rect, r, r, stroke)
+            stroke.strokeWidth = 2f * d
+            canvas.drawRoundRect(outline, outlineR, outlineR, stroke)
         }
-        val thumbR = rect.height() * .34f
+        val thumbR = rect.height() * (if (on) .375f else .25f)
         val thumbX = if (on) rect.right - r else rect.left + r
         fill.color = if (on) MuseTheme.onAccent(accent) else MuseTheme.inkMuted
         canvas.drawCircle(thumbX, rect.centerY(), thumbR, fill)
@@ -399,7 +453,7 @@ private class SettingsIconView(
     override fun onDraw(canvas: Canvas) {
         val d = resources.displayMetrics.density
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
-        canvas.drawRoundRect(rect, 9f * d, 9f * d, fill)
+        canvas.drawRoundRect(rect, MuseTheme.Shape.MEDIUM * d, MuseTheme.Shape.MEDIUM * d, fill)
 
         val cx = width / 2f
         val cy = height / 2f
@@ -548,9 +602,8 @@ private class SettingsIconView(
 }
 
 /**
- * Local addition: the voice-notes recorder, modelled on the Charm's yellow screen: a waveform, the Muse
- * in a circle, a LIVE timer and one big button. A note runs up to 60 seconds, the size Muse accepts in
- * one upload, and is handed to `onDone` as a WAV when stopped.
+ * Voice notes: waveform, the Muse in a circle, a timer and one button. A note stops at 60 s,
+ * the most Muse takes in one upload, and goes to `onDone` as a WAV.
  */
 internal class VoiceNotes(context: Context) : View(context) {
     var onBack: () -> Unit = {}
@@ -572,9 +625,16 @@ internal class VoiceNotes(context: Context) : View(context) {
     @Volatile private var level = 0f
     private var started = 0L
     private val limitBytes = 16000 * 2 * 60
+    private var notice = ""
+    private var noticeUntil = 0L
+    private var pressedTarget = 0 // 1 back, 2 discard, 3 record/stop
     init { defaultFocusHighlightEnabled = false }
 
-    val isRecording get() = active.get()
+    private fun flashNotice(label: String) {
+        notice = label
+        noticeUntil = android.os.SystemClock.uptimeMillis() + 2200L
+        invalidate()
+    }
 
     private fun start() {
         if (active.get()) return
@@ -582,7 +642,13 @@ internal class VoiceNotes(context: Context) : View(context) {
         val audio = try {
             AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
         } catch (_: Exception) { null }
-        if (audio == null || audio.state != AudioRecord.STATE_INITIALIZED) { audio?.release(); return }
+        if (audio == null || audio.state != AudioRecord.STATE_INITIALIZED) {
+            audio?.release()
+            MuseTheme.haptic(this, MuseTheme.Haptic.WARN)
+            flashNotice("MIC UNAVAILABLE")
+            return
+        }
+        notice = ""; noticeUntil = 0L
         synchronized(pcm) { pcm.reset() }
         recorder = audio; audio.startRecording(); active.set(true); started = android.os.SystemClock.uptimeMillis()
         thread = Thread({
@@ -613,30 +679,30 @@ internal class VoiceNotes(context: Context) : View(context) {
         MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
         invalidate()
         if (send && bytes.size >= 16000) onDone(Wave.encode(bytes)) // at least half a second
+        else if (send) flashNotice("TOO SHORT")
     }
     override fun onDetachedFromWindow() { stop(false); super.onDetachedFromWindow() }
     override fun onVisibilityChanged(changed: View, visibility: Int) { super.onVisibilityChanged(changed, visibility); if (!isShown) stop(false) }
 
     private fun button() = RectF(dp(22f), height - dp(96f), width - dp(22f), height - dp(26f))
-    private fun back() = RectF(dp(12f), dp(12f), dp(64f), dp(52f))
-    private fun discardPill() = RectF(maxOf(back().right + dp(8f), width - dp(164f)), dp(14f), width - dp(12f), dp(48f))
+    private fun back() = RectF(dp(12f), dp(10f), dp(60f), dp(58f))
+    private fun discardPill() = RectF(maxOf(back().right + dp(8f), width - dp(164f)), dp(10f), width - dp(12f), dp(58f))
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(yellow)
+        val now = android.os.SystemClock.uptimeMillis()
         val recording = active.get()
-        // Back.
-        val b = back(); paint.style = Paint.Style.FILL; paint.color = amber
+        val b = back(); paint.style = Paint.Style.FILL; paint.color = if (pressedTarget == 1) MuseTheme.mix(amber, ink, .16f) else amber
         canvas.drawRoundRect(b, b.height() / 2, b.height() / 2, paint)
         text.color = ink; text.typeface = Typeface.DEFAULT_BOLD; text.textSize = dp(22f)
         canvas.drawText("‹", b.centerX(), b.centerY() + dp(8f), text)
         if (!recording && queuedCount > 0) {
             val q = discardPill()
-            paint.color = amber
-            canvas.drawRoundRect(q, q.height() / 2, q.height() / 2, paint)
+            paint.color = if (pressedTarget == 2) MuseTheme.mix(amber, ink, .16f) else amber
+            canvas.drawRoundRect(q.left, q.centerY() - dp(18f), q.right, q.centerY() + dp(18f), dp(18f), dp(18f), paint)
             text.color = ink; text.typeface = Typeface.DEFAULT_BOLD; text.textSize = dp(12f)
             canvas.drawText("$queuedCount queued · Clear", q.centerX(), q.centerY() + dp(4f), text)
         }
-        // Waveform circle and the Muse beside it.
         val r = min(width * .21f, dp(82f)); val cy = height * .32f
         val left = width / 2f - r - dp(8f); val right = width / 2f + r + dp(8f)
         paint.color = amber; canvas.drawCircle(left, cy, r, paint)
@@ -657,8 +723,7 @@ internal class VoiceNotes(context: Context) : View(context) {
                 RectF(right - r, cy - r, right + r, cy + r), paint)
             canvas.restore()
         }
-        // LIVE and the timer.
-        val seconds = if (recording) ((android.os.SystemClock.uptimeMillis() - started) / 1000).toInt() else 0
+        val seconds = if (recording) ((now - started) / 1000).toInt() else 0
         val ty = cy + r + dp(52f)
         if (recording) {
             paint.color = Color.rgb(222, 62, 46)
@@ -672,26 +737,57 @@ internal class VoiceNotes(context: Context) : View(context) {
         canvas.drawText("%02d".format(seconds % 60), cx + dp(30f), ty, text)
         text.textSize = dp(11f)
         canvas.drawText("MIN", cx - dp(36f), ty, text); canvas.drawText("SEC", cx + dp(66f), ty, text)
-        text.typeface = Typeface.DEFAULT; text.textSize = dp(13f)
-        canvas.drawText(if (recording) "Tap to stop and send to Muse" else "Tap to record a note, up to a minute", width / 2f, ty + dp(30f), text)
-        // The one big button: record, or stop.
-        val k = button(); paint.color = amber
+        val sub = when {
+            now < noticeUntil && notice.isNotEmpty() -> notice
+            recording && seconds >= 50 -> "${(60 - seconds).coerceAtLeast(0)}S LEFT"
+            !recording -> "1:00 MAX"
+            else -> ""
+        }
+        if (sub.isNotEmpty()) {
+            text.typeface = MuseTheme.mono; text.textSize = dp(12f); text.letterSpacing = .14f
+            text.color = if (now < noticeUntil || (recording && seconds >= 50)) Color.rgb(180, 36, 24) else MuseTheme.alpha(ink, 170)
+            canvas.drawText(sub, width / 2f, ty + dp(30f), text)
+            text.letterSpacing = 0f
+        }
+        val k = button(); paint.color = if (pressedTarget == 3) MuseTheme.mix(amber, ink, .16f) else amber
         canvas.drawRoundRect(k, k.height() / 2, k.height() / 2, paint)
         paint.color = ink
         if (recording) canvas.drawRoundRect(k.centerX() - dp(11f), k.centerY() - dp(11f), k.centerX() + dp(11f), k.centerY() + dp(11f), dp(4f), dp(4f), paint)
         else { paint.color = Color.rgb(222, 62, 46); canvas.drawCircle(k.centerX(), k.centerY(), dp(13f), paint) }
-        if (recording) postInvalidateOnAnimation()
+        if (recording || now < noticeUntil) postInvalidateOnAnimation()
+    }
+
+    private fun hitTarget(x: Float, y: Float): Int = when {
+        back().contains(x, y) -> 1
+        !active.get() && queuedCount > 0 && discardPill().contains(x, y) -> 2
+        button().contains(x, y) -> 3
+        else -> 0
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked != MotionEvent.ACTION_DOWN) return true
-        when {
-            back().contains(event.x, event.y) -> { stop(false); onBack() }
-            !active.get() && queuedCount > 0 && discardPill().contains(event.x, event.y) -> {
-                MuseTheme.haptic(this, MuseTheme.Haptic.WARN); onDiscardQueued()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pressedTarget = hitTarget(event.x, event.y)
+                if (pressedTarget != 0) invalidate()
             }
-            button().contains(event.x, event.y) -> if (active.get()) stop(true) else start()
+            MotionEvent.ACTION_MOVE -> {
+                if (pressedTarget != 0 && hitTarget(event.x, event.y) != pressedTarget) {
+                    pressedTarget = 0; invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val target = pressedTarget
+                pressedTarget = 0; invalidate()
+                if (target != 0 && hitTarget(event.x, event.y) == target) {
+                    when (target) {
+                        1 -> { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); stop(false); onBack() }
+                        2 -> { MuseTheme.haptic(this, MuseTheme.Haptic.WARN); onDiscardQueued() }
+                        3 -> if (active.get()) stop(true) else start()
+                    }
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> if (pressedTarget != 0) { pressedTarget = 0; invalidate() }
         }
         return true
     }

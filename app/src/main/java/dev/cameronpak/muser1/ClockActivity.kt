@@ -1,11 +1,10 @@
 package dev.cameronpak.muser1
 
-import android.app.Activity
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
 
-/** Muse-owned lock-screen host; shares every control with the conversation panel. */
+/** Lock-screen host. Every control here is shared with the conversation panel. */
 class ClockActivity:MuseActivity(){
     private lateinit var panel:ClockPanel
     override fun onCreate(state:Bundle?){

@@ -8,12 +8,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The gadget-app service: one running app at a time, the documented app.* commands, and the
- * launcher. Muse creates, runs, stops, installs, lists and removes apps through [handle];
- * the owner opens installed apps from the launcher.
- *
- * Only implemented commands are advertised to Muse (see [MuseConnection]); this class rejects
- * anything else with the same error shape the upstream firmware uses.
+ * Runs one gadget app at a time and serves the app.* commands. Muse installs, runs and stops
+ * apps through [handle]. Commands this build does not implement are rejected with the same
+ * error shape the firmware uses.
  */
 internal class GadgetAppService(
     private val context: Context,
@@ -21,19 +18,19 @@ internal class GadgetAppService(
     private val listener: Listener,
 ) {
     interface Listener {
-        /** The app's view should be shown full screen (already on the UI thread). */
+        /** Show the app view full screen. Called on the UI thread. */
         fun showAppView(view: android.view.ViewGroup, title: String)
-        /** The app stopped; show the face (or the launcher) again. */
+        /** The app stopped. Show the face again. */
         fun onAppStopped(name: String, reason: Int, message: String?)
         /** A sys_log line from the running app. */
         fun onLog(line: String)
-        /** Keeps the screen awake while an app wants it (sys_keep_awake). */
+        /** Keeps the screen awake while the app asks for it. */
         fun keepAwake(on: Boolean)
-        /** Screen brightness override while the app runs; null restores the owner's setting. */
+        /** Brightness override while the app runs. Restore the owner's setting on stop. */
         fun brightness(percent: Int)
-        /** The link state changed for the running app. */
+        /** Link state changed. */
         fun setLinkState(up: Boolean, notifyApp: Boolean)
-        /** VM-backed requests for the running app (files, state, chat). */
+        /** Requests that go out over the Muse link. */
         fun requestFileRead(app: String, path: String, offset: Int, maxBytes: Int, opId: Int)
         fun requestStateSave(app: String, name: String, data: ByteArray, opId: Int)
         fun requestStateLoad(app: String, name: String, maxBytes: Int, opId: Int)
@@ -58,12 +55,9 @@ internal class GadgetAppService(
     val isRunning: Boolean get() = runtime?.isRunning == true
     val runningId: String? get() = running?.id
 
-    // ---- The documented commands ----
+    // commands
 
-    /**
-     * Handles a `link.invoke` command. Returns the link.result payload to send (ok=true with
-     * payload, or ok=false with error), or null when [command] is not an app command.
-     */
+    /** Answers a link.invoke command, or returns null when [command] is not one of ours. */
     @Synchronized
     fun handle(command: String, params: JSONObject): JSONObject? {
         return try {
@@ -127,7 +121,7 @@ internal class GadgetAppService(
     fun installModule(module: ByteArray, params: JSONObject): JSONObject {
         val overrides = JSONObject()
         for (key in listOf("id", "name", "icon", "color", "sha256")) params.optString(key).takeIf { it.isNotBlank() }?.let { overrides.put(key, it) }
-        // The manifest comes from the module; the validator re-checks everything at run time too.
+        // The manifest comes from the module. The validator checks it again at run time.
         val manifest = try {
             val raw = WasmEnvelope.manifest(module) ?: return error("refused", "no manifest: the gadget.manifest custom section is missing")
             GadgetValidator.parseManifest(raw) ?: return error("refused", "manifest is not valid JSON")
@@ -210,7 +204,7 @@ internal class GadgetAppService(
         val runningNow = running
         out.put("budget_kb", GadgetApi.V1_3.limits.budgetBytes / 1024)
         if (isRunning && runtimeNow != null && runningNow != null) {
-            // RunInfo lives on the runtime thread; read through the service's snapshot instead.
+            // RunInfo belongs to the runtime thread. Read the snapshot here.
             snapshot.let { info ->
                 if (info != null) {
                     out.put("app", info.name)
@@ -256,7 +250,7 @@ internal class GadgetAppService(
             .put("text", api.capabilitiesJson()))
     }
 
-    // ---- Starting and stopping ----
+    // start and stop
 
     private fun start(app: InstalledApp, source: String): JSONObject? {
         val api = GadgetApi.V1_3
@@ -275,7 +269,7 @@ internal class GadgetAppService(
             synchronized(latch) {
                 try {
                     val budget = GadgetBudget(api.limits.budgetBytes)
-                    val host = GadgetWidgetHost(context, board.width, board.height, board.round, 0, budget) { type, a, b ->
+                    val host = GadgetWidgetHost(context, board.width, board.height, board.round, budget) { type, a, b ->
                         runtime?.postEvent(type, a, b)
                     }
                     widgetHost = host
@@ -331,7 +325,7 @@ internal class GadgetAppService(
             }
         }
         override fun stateSave(name: String, data: ByteArray, opId: Int) {
-            // The gadget keeps a local copy too, so state survives offline; the VM write follows.
+            // The gadget keeps a local copy. The VM write follows, so state survives offline.
             val local = try {
                 store.saveState(app.id, name, data)
             } catch (_: GadgetAppStore.StoreException) {
@@ -382,7 +376,7 @@ internal class GadgetAppService(
         }
 
         override fun onLog(line: String) {
-            // logging already happened in the host callback
+            // already logged in the host callback
         }
     }
 
@@ -428,7 +422,7 @@ internal class GadgetAppService(
             val runtimeNow = runtime ?: return
             if (!runtimeNow.isRunning) return
             snapshot?.let { current ->
-                // The counters advance on the runtime thread; approximate through the service's view.
+                // Counters advance on the runtime thread. Read the service's view.
                 snapshot = current.copy(
                     frames = current.frames, events = current.events,
                 )
@@ -443,7 +437,7 @@ internal class GadgetAppService(
         runtimeNow.stop(reason)
     }
 
-    /** Runs an installed app from the launcher. Returns the app.run-style payload, or null. */
+    /** Runs an installed app. Returns the app.run payload, or null. */
     fun runInstalled(app: InstalledApp): JSONObject? = handle("app.run", JSONObject().put("id", app.id))
 
     fun stopFromUi(reason: Int) {
@@ -454,13 +448,8 @@ internal class GadgetAppService(
         runtime?.stopAfterEvent(reason, Gadget.EV_BUTTON, button, Gadget.BTN_LONG)
     }
 
-    /** The app's widget host for touch/button delivery on the UI thread; null when none runs. */
-    fun activeWidgetHost(): GadgetWidgetHost? = if (isRunning) widgetHost else null
-
-    fun activeRuntime(): GadgetRuntime? = if (isRunning) runtime else null
-
     private fun recordExit(name: String, reason: String, message: String?) {
-        // app.status is only reachable from Muse; keep the last exit visible in logcat too.
+        // app.status is only reachable from Muse, so log the exit too.
         android.util.Log.i("MuseR1", "app exit: " + name + " " + reason + (if (message == null) "" else ": " + message))
         lastExit = JSONObject()
             .put("app", name)
@@ -479,10 +468,7 @@ internal class GadgetAppService(
         listener.onLog(line.take(200))
     }
 
-    /** Announces link state to the app. */
-    fun onLinkChanged(up: Boolean) = setLinkState(up)
-
-    /** Announces screen on/off to the app. */
+    /** Tells the app the screen went on or off. */
     fun onScreenChanged(on: Boolean) {
         if (isRunning) main.post {
             runtime?.postEvent(Gadget.EV_SCREEN, if (on) 1 else 0, 0)
@@ -490,22 +476,12 @@ internal class GadgetAppService(
         }
     }
 
-    /** A pending VM operation finished. */
+    /** A VM request finished. */
     fun completeOp(opId: Int, result: Int, bytes: ByteArray? = null) {
         runtime?.completeOp(opId, result, bytes)
     }
 
-    /** Chat events from the connection. */
-    fun onChatEvent(kind: Int, value: Int) {
-        if (isRunning) main.post { runtime?.postEvent(Gadget.EV_CHAT, kind, value) }
-    }
-
-    /** Muse's mode changed. */
-    fun onMuseMode(mode: Int) {
-        if (isRunning) main.post { runtime?.postEvent(Gadget.EV_MUSE, mode, 0) }
-    }
-
-    /** A touch event for the running app's root (UI thread). */
+    /** Touch for the running app's root. UI thread. */
     fun onTouch(event: android.view.MotionEvent): Boolean {
         val host = widgetHost ?: return false
         if (!isRunning) return false
@@ -524,12 +500,12 @@ internal class GadgetAppService(
         host.onButton(button, state)
     }
 
-    /** A physical gadget knob turn, in positive-clockwise steps. */
+    /** Knob turn in clockwise steps. */
     fun onKnob(steps: Int) {
         if (isRunning) runtime?.postEvent(Gadget.EV_KNOB, steps, 0)
     }
 
-    /** Frame tick while the screen is on; the host paces on_frame. */
+    /** Frame tick while the screen is on. */
     fun tick() {
         val runtimeNow = runtime ?: return
         if (!isRunning) return

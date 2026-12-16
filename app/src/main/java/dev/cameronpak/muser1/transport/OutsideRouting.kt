@@ -1,25 +1,22 @@
 package dev.cameronpak.muser1.transport
 
 /**
- * Local addition: the speak/stay-silent decision for a finished Muse message arriving outside an
- * open active turn.
+ * Decides whether a finished Muse message that arrives outside an open turn is shown and spoken.
  *
- * Protocol facts observed on live Muse VMs:
- * - User and direct assistant turns carry `chat_context.device_id` (ours matches `refreshDeviceId`;
- *   phone/web turns carry another device ID).
- * - Delayed proactive follow-ups carry `metadata.proactive_reply_to_message_id` pointing at the
- *   user turn they follow up on, often without `chat_context.device_id`.
- * - Assistant events carry `chat_event_seq` / `seq` (not `message_seq`), and `metadata.root_message_execution_id`
- *   ties answers to their originating user turn.
+ * What live Muse VMs send:
+ * - user and direct assistant turns carry `chat_context.device_id`; ours matches `refreshDeviceId`,
+ *   phone and web turns carry another device ID
+ * - delayed proactive follow-ups carry `metadata.proactive_reply_to_message_id`, often with no
+ *   `chat_context.device_id`
+ * - assistant events carry `chat_event_seq` / `seq`, and `metadata.root_message_execution_id` ties
+ *   an answer to its user turn
  *
- * When a gadget's own device ID is known (`requirePositiveOwnership = true`), outside messages are
- * shown and spoken only with positive ownership evidence for this gadget.
- *
- * This lives beside [ReplyTracker] and is pure so the decision itself is testable: the caller
- * (`MainActivity.receiveOutside`) only binds it to connection and clock state.
+ * With `requirePositiveOwnership = true` an outside message plays only on positive evidence that it
+ * belongs to this gadget. Pure so the decision is testable: `MainActivity.receiveOutside` binds it
+ * to connection and clock state.
  */
 object OutsideRouting {
-    /** Chat-sequence slots an unthreaded answer may trail its question by (Muse tasks occupy slots). */
+    /** Chat-sequence slots an unthreaded answer may trail its question by. Muse tasks take slots. */
     const val FOREIGN_ANSWER_WINDOW = 6L
 
     /** How long an unsequenced foreign question keeps later proactive messages silent. */
@@ -32,8 +29,8 @@ object OutsideRouting {
     }
 
     /**
-     * Metadata extracted from an outside assistant event, together with whether referenced IDs
-     * belong to turns opened on this gadget.
+     * Metadata from an outside assistant event, plus whether the referenced IDs belong to turns
+     * opened on this gadget.
      */
     data class Candidate(
         val parent: String = "",
@@ -51,7 +48,7 @@ object OutsideRouting {
 
     /**
      * The caller's memory of the latest user questions: chat sequences (0 when unknown) and when the
-     * last foreign question arrived (null when none has been seen this session).
+     * last foreign question arrived (null when none this session).
      */
     data class Seen(
         val lastForeignUserSeq: Long = 0,

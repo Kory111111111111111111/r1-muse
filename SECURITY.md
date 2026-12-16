@@ -30,6 +30,8 @@ No stock backup or private signing key is distributed. Report a suspected secret
 | Now playing | Read on the device from Android's media sessions when the owner allows notification access. Not sent anywhere. |
 | Links | Opened in an in-app page viewer; the site sees an ordinary browser visit. |
 | Local alarms, timers | App-private preferences. Muse can set and cancel them through gadget commands. |
+| Today page weather | Open-Meteo call with rounded coordinates, the same one the desk clock uses. No Muse turn. |
+| Today page calendar | Today's events read from this device's own calendar after the owner allows the calendar permission. Shown on screen only, never sent to Muse or written to a file. |
 
 The published build is debuggable so the SDK token can be handed over by USB. Anyone holding the unlocked device
 and a cable with debugging authorised can read the app's data. Weather for the older desk clock uses Open-Meteo

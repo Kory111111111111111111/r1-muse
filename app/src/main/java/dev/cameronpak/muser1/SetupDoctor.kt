@@ -9,12 +9,12 @@ import android.net.NetworkCapabilities
 import android.os.Build
 
 /**
- * Local addition: detects the setup states that break the app on community Android installs
- * (another launcher owning home, leftover rabbitOS packages, a missing side-button key map,
- * no internet). The verdicts are pure and unit-tested; the Android probes live in [SetupDoctor].
+ * The setup states that break the app on community Android installs: another launcher owning home,
+ * leftover rabbitOS packages, a missing side-button key map, no internet. Pure and unit-tested.
+ * The Android probes live in [SetupDoctor].
  */
 object SetupDoctorLogic {
-    /** `verdict` is tri-state: true/false, or null while a check has not run yet. */
+    /** `verdict` is true, false, or null before the check has run. */
     data class Finding(val id: String, val verdict: Boolean?, val title: String, val detail: String, val action: String = "")
 
     const val HOME = "home"; const val RABBIT = "rabbit"; const val KEYMAP = "keymap"; const val NETWORK = "network"
@@ -49,9 +49,9 @@ object SetupDoctorLogic {
     }, if (online) "" else ACTION_OPEN_NETWORK)
 }
 
-/** Android probes behind the verdicts. Package visibility for the listed apps is granted in the manifest. */
+/** The Android probes behind the verdicts. The manifest grants package visibility for these apps. */
 internal object SetupDoctor {
-    /** The stock rabbitOS suite seen on a community install fighting this app for the home slot (Dec 2026). */
+    /** The rabbitOS packages that fight this app for the home slot, as seen in December 2026. */
     val rabbitPackages = listOf(
         "tech.rabbit.r1launcher.r1", "tech.rabbit.r1systemupdater", "tech.rabbit.customapps",
         "tech.rabbit.arcade", "tech.rabbit.r1browser", "tech.rabbit.dextest", "tech.rabbit.dextest2")

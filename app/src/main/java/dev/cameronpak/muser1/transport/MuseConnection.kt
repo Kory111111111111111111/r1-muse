@@ -35,29 +35,7 @@ internal fun uploadBody(path: String, bytes: ByteArray): RequestBody =
             bytes.toRequestBody("application/octet-stream".toMediaType()))
         .build()
 
-/** What Muse reads when it asks this gadget what it is (device.guide; at most 4096 bytes). */
-private const val DEVICE_GUIDE = """# Rabbit r1
-
-A pocket gadget with a 2.9 inch portrait touchscreen, a speaker, a microphone, a side button, a scroll wheel and a camera.
-
-What it does: it shows the owner's Muse avatar full screen. The owner holds the side button, speaks, and releases to send a voice note; the reply is shown as text and read aloud by the device's text-to-speech. The owner can also take a photo with the camera and send it with a question.
-
-Pictures: the screen is 480 by 640 pixels, portrait. display.show_image shows a JPEG or PNG from this VM on it; pictures Muse puts in the chat are shown too.
-
-Alarms and timers: this device has its own. Use clock.set_timer for "a timer for N minutes/seconds" and clock.set_alarm for "wake me at 7". They ring on the device itself with a card, sound, Stop and Snooze, even with its screen off. Prefer them over reminding the owner by message, and never say the device has no alarm.
-
-Cards: this device shows full-screen cards the way a Muse Charm does. When the owner asks about the weather, call display.show_weather as well as answering in words. When they ask for a game's score or result, call display.show_score. For a short briefing or reminder worth a glance (tonight's plan, a heads-up), call display.show_card. Keep the spoken answer short when a card carries the facts.
-
-Today's Briefing: the owner can swipe left from the avatar to open a Today's Briefing page and tap Refresh. When asked to refresh or populate Today's Briefing, call display.show_briefing with a concise headline and 3 to 5 structured items (tag, title, detail, follow_up). Do not read the briefing aloud when refreshing it silently.
-
-Status: device.status reports the device's battery level, charging state, quiet mode, queued voice notes, and active timers or alarms.
-
-Gadget apps: this device runs small WebAssembly apps you write (the Muse gadget apps API 1.3, module "gadget", on_start/on_event/on_frame/on_stop, LVGL-style widgets). To make one: write the C against the SDK's gadget.h, build it to app.wasm on your VM (wasm32-wasi reactor, 256 KB at most, imports only from "gadget", manifest in the gadget.manifest custom section), copy the module onto this device with files.put (path on your VM; name like apps/hello.wasm), then app.install it, then app.run it by id. app.list, app.status and app.logs tell you what happened. The screen is 480x640, touch, one talk button (its 2-second hold closes the app; give an on-screen Close control or use app.stop). Keep apps dark-backgrounded and simple; memory budget 2 MB, 4 million instructions per callback.
-
-Limits: replies are shown on a very small screen, so short answers read best. It connects over Wi-Fi and stays connected while its screen is off; a message from Muse lights the screen.
-"""
-
-/** Logcat on a device; a no-op in JVM unit tests, where android.util.Log is not available. */
+/** Logcat on the device. Silent in JVM unit tests, which have no android.util.Log. */
 private fun note(message: String) { runCatching { android.util.Log.i("MuseR1", message) } }
 
 /** The app.* and files.* commands this gadget implements. */
@@ -119,12 +97,12 @@ class MuseConnection(
         .pingInterval(20, TimeUnit.SECONDS).build()
     @Volatile var authenticationRejected = false
         private set
-    /** Local addition: the state the account reports for the Muse machine, e.g. SUSPENDED. */
+    /** The state the account reports for the Muse machine, such as SUSPENDED. */
     @Volatile var vmState = ""
 
-    // Local addition: register with the Muse as a gadget, as Meta's own clients do
-    // (muse-gadget-sdk: protocols/DEVICE.md and linux/src/musegadget/link_client.py). A long-lived
-    // POST /api/gadget/control stream carries length-prefixed JSON both ways.
+    // Registers as a gadget the way Meta's own clients do (muse-gadget-sdk: protocols/DEVICE.md,
+    // linux/src/musegadget/link_client.py). One long-lived POST /api/gadget/control stream
+    // carries length-prefixed JSON in both directions.
     @Volatile var registered = false
         private set
     private var controlId = 0L
@@ -193,7 +171,7 @@ class MuseConnection(
                     .put("optional", JSONObject().put("label", JSONObject().put("type", "string").put("description", "One word in capitals, e.g. TONIGHT.")))
                     .put("timeout_ms", 15000))
                 .put("display.show_briefing", JSONObject()
-                    .put("description", "Populate the Today's Briefing summary page on this device with a short headline and 3 to 5 glanceable items. Each item has a short uppercase tag (e.g. SCHEDULE, WEATHER, REMINDER, NEWS), a concise title, 1-2 lines of detail, and an optional follow_up question the owner can tap to ask you for more info.")
+                    .put("description", "Populate the Today's Briefing summary page on this device with a short headline and 3 to 5 glanceable items. The device's local date and time is " + java.time.ZonedDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy, HH:mm", java.util.Locale.US)) + ". The page shows its own date above your items, so do not name a weekday in the headline and never state a different day. Each item has a short uppercase tag (e.g. SCHEDULE, WEATHER, REMINDER, NEWS), a concise title, 1-2 lines of detail, and an optional follow_up question the owner can tap to ask you for more info.")
                     .put("required", JSONObject()
                         .put("headline", JSONObject().put("type", "string").put("description", "One short overview line for today, up to 80 characters."))
                         .put("items", JSONObject().put("type", "array").put("description", "3 to 5 briefing items, each an object with tag, title, detail, and optional follow_up.")))
@@ -207,7 +185,7 @@ class MuseConnection(
                     .put("required", JSONObject())
                     .put("optional", JSONObject())
                     .put("timeout_ms", 10000)))
-        // Gadget apps: this device runs Muse's small WebAssembly apps. Register only what is implemented.
+        // Muse's WebAssembly apps run here. Register only the commands this build implements.
         val appSpecs = appCommandSpecs()
         for (name in listOf("app.run", "app.stop", "app.install", "app.list", "app.remove", "app.status", "app.logs", "app.api", "files.put", "files.list", "files.remove")) {
             params.getJSONObject("commands_v2").put(name, appSpecs.getJSONObject(name))
@@ -226,8 +204,8 @@ class MuseConnection(
         controlId = 0L; registered = false
         keepAlive?.cancel(); keepAlive = null
         onDiagnostic(reason)
-        // Registration is tied to this stream. Reuse the normal connection-loss path
-        // so the activity's backoff reconnects and registers a fresh control stream.
+        // Registration rides on this stream. Go through the normal connection-loss path so the
+        // activity's backoff reconnects and registers a new control stream.
         fail()
     }
     private fun handleControl(value: ServiceValue) {
@@ -283,6 +261,7 @@ class MuseConnection(
                 command == "device.status" || command.startsWith("clock.") || command in setOf("display.show_weather", "display.show_score", "display.show_card", "display.show_briefing")) {
                 onCommand(id, command, message.optJSONObject("params") ?: JSONObject()); return
             }
+            note("gadget invoke unmatched: len=" + command.length)
             result.put("ok", false).put("error", "unknown command")
             sendControl(result)
         } else if (event.isNotBlank()) note("gadget event: " + event.filter { it.isLetterOrDigit() || it in "._-" }.take(60))
@@ -312,9 +291,9 @@ class MuseConnection(
     }
     /** True when the id belongs to a message this gadget sent or a reply within its own turns. */
     fun isOwnTurnMessage(id: String): Boolean = replies.isOwn(id)
-    /** End the active turn window once the reply finishes so later foreign messages route to outside(). */
+    /** Closes the turn window when the reply finishes, so later foreign messages go to outside(). */
     fun finishTurn() { synchronized(lock) { replies.finishTurn() } }
-    /** Seed acknowledged R1 user message IDs across reconnects so follow-ups keep their ownership. */
+    /** Seeds acknowledged R1 user message IDs across reconnects, so follow-ups keep their owner. */
     fun seedOwnUserIds(ids: Collection<String>) { synchronized(lock) { replies.seedOwnUserIds(ids) } }
     private var transcriptAfterSeq = 0L
 
@@ -333,8 +312,8 @@ class MuseConnection(
     suspend fun connect() {
         onStatus("Connecting");onDiagnostic("account_start")
         try {
-            // Check the saved access token first. Restarting or updating the UI must not
-            // rotate an otherwise usable pairing just to report the SDK token.
+            // The saved access token is tried first. Restarting the app or opening the UI does
+            // not rotate a working pairing only to report the SDK token.
             var vm = fetchVm(credentials.accessToken)
             if (vm == null) { onDiagnostic("refresh_start");refresh();onDiagnostic("account_retry");vm = fetchVm(credentials.accessToken) }
             if(vm==null)onDiagnostic("vm_unavailable")
@@ -346,7 +325,7 @@ class MuseConnection(
         } catch (error: Exception) { onDiagnostic("connect_failure_"+error.javaClass.simpleName);close();throw IllegalStateException("Muse connection failed", error) }
     }
 
-    /** `origin`: for an answer picked from Muse's choices, the SDK's `metadata.message_origin`. */
+    /** Set for an answer picked from Muse's choices; value of the SDK's `metadata.message_origin`. */
     suspend fun sendText(text: String, origin: JSONObject? = null) {
         require(text.isNotBlank())
         val body = JSONObject().put("message", text).put("output_modality", "text")
@@ -359,7 +338,7 @@ class MuseConnection(
     }
 
     suspend fun sendVoice(wav: ByteArray, context: String = ""): String? {
-        require(wav.size in 45..2 * 1024 * 1024) // local change: up to a minute, the SDK's own limit
+        require(wav.size in 45..2 * 1024 * 1024) // up to a minute, the SDK's own limit
         val item = JSONObject().put("type", "file").put("mime_type", "audio/wav")
             .put("filename", "voice_note.wav").put("data_base64", Base64.getEncoder().encodeToString(wav))
         // Mark the current end of history before upload, as the ESP32 client does.
@@ -396,7 +375,7 @@ class MuseConnection(
         }
     }
 
-    /** Local diagnostic: the structure of recent chat events (keys, types, short strings), to learn where media lives. */
+    /** Debug aid: the shape of recent chat events (keys, types, short strings), to find where media lives. */
     suspend fun debugShape(limit: Int) {
         fun shape(v: Any?, depth: Int): String = when (v) {
             is JSONObject -> if (depth > 6) "{â€¦}" else "{" + v.keys().asSequence().joinToString(",") { k -> "$k:" + shape(v.opt(k), depth + 1) } + "}"
@@ -415,7 +394,7 @@ class MuseConnection(
             shape(row, 0).chunked(3500).forEach { note("shape $i: $it") } }
     }
 
-    /** Local test aid: show the cards of recent stored messages again. */
+    /** Test aid: replay the cards of recent stored messages. */
     suspend fun replayCards(limit: Int) {
         val rows = readHistory(null, limit).optJSONObject("result")?.optJSONArray("chat_events") ?: return
         val suffix = "-t" + System.currentTimeMillis() % 100000
@@ -423,7 +402,7 @@ class MuseConnection(
             if (row.optString("event_name") == "message.assistant") row.optJSONObject("payload")?.let { replies.replayCards(it, suffix) } }
     }
 
-    /** Local test aid: the picture paths of the latest image set in the recent chat. */
+    /** Test aid: picture paths from the latest image set in the recent chat. */
     suspend fun recentImagePaths(): List<String> {
         val rows = readHistory(null, 10).optJSONObject("result")?.optJSONArray("chat_events") ?: return emptyList()
         var found = emptyList<String>()
@@ -437,7 +416,7 @@ class MuseConnection(
         val id: Long
         val stream: Stream
         synchronized(lock) {
-            // Follow the SDK's bounded history cursor, rather than fetching unrelated conversation history.
+            // Follow the SDK's history cursor. Do not pull in unrelated conversation history.
             val path = "/chat/history?limit=$limit" + (after?.let { "&after_seq=$it" } ?: "")
             id = start("GET", path, emptyList(), completed)
             stream = streams.getValue(id)
@@ -468,8 +447,8 @@ class MuseConnection(
     }
 
     private suspend fun sendChat(body: ByteArray, afterSeq: Long? = null): String? {
-        // Local addition: attribute every turn to this gadget's node_id whenever known,
-        // even during the brief window before link.register acknowledges.
+        // Attribute every turn to this gadget's node_id when it is known, including the short
+        // window before link.register is acknowledged.
         @Suppress("NAME_SHADOWING") val body = if (refreshDeviceId.isBlank() && !registered && !voiceReplies) body else
             try {
                 val json = JSONObject(body.toString(Charsets.UTF_8))
@@ -515,7 +494,7 @@ class MuseConnection(
             var first: Vm? = null
             for (i in 0 until list.length()) {
                 val item = list.optJSONObject(i) ?: continue
-                // Local diagnostic: field names and state-like values only, never tokens or addresses.
+                // Debug output: field names and state-like values only, never tokens or addresses.
                 note("vm[$i/${list.length()}] keys=" + item.keys().asSequence().toList() + " " +
                     item.keys().asSequence().filter { k -> listOf("status", "state", "default", "health", "ready", "sleep", "phase", "kind", "type", "expiration").any { it in k.lowercase() } }
                         .joinToString { "$it=${item.opt(it)}" })
@@ -533,8 +512,8 @@ class MuseConnection(
 
     private fun refresh() {
         val raw = credentials.refreshToken.substringAfterLast(':')
-        // The refresh API calls this device_id but requires the gadget node ID,
-        // as in the official SDK service, not the BLE hatch-link identity.
+        // The refresh API names this field device_id but wants the gadget node ID, as the official
+        // SDK service does. It is not the BLE hatch-link identity.
         val body = JSONObject().put("device_id", refreshDeviceId)
         sdkToken?.let { body.put("sdk_token", it) }
         val request = Request.Builder().url("${apiRoot()}/device_token/refresh")
@@ -603,7 +582,7 @@ class MuseConnection(
             if(!closed) {
                 if(response?.code==401 || response?.code==403)authenticationRejected=true
                 onDiagnostic("websocket_failure_${response?.code ?: 0}_"+t.javaClass.simpleName)
-                // Local diagnostic: the gateway's own error text (no credentials are in a response body).
+                // Debug output: the gateway's own error text. A response body carries no credentials.
                 if (response != null && response.code >= 500) note("gateway ${response.code}: " +
                     runCatching { response.peekBody(600).string().replace(Regex("\\s+"), " ").take(400) }.getOrDefault("?") +
                     " | " + listOf("retry-after", "server", "x-error", "x-vm-state").mapNotNull { h -> response.header(h)?.let { "$h=$it" } })
@@ -644,14 +623,14 @@ class MuseConnection(
         cipher.encrypt(WireCodec.requestEnvelope(frame, service)).forEach { check(ws?.send(ByteString.of(*it)) == true) }
     }
 
-    /** GET on the paired Muse's Gadget API (identity and avatar files), as the official firmware's avatar sync does. */
+    /** GET on the paired Muse's Gadget API (identity, avatar files), as the firmware's avatar sync does. */
     internal suspend fun gadgetGet(path: String, headers: List<Header> = emptyList(), limit: Int = 16 * 1024 * 1024,
                           timeoutMs: Long = 60_000): GadgetResponse {
         require(path.startsWith("/api/gadget/"))
         return get(path, headers, limit, timeoutMs, GADGET_SERVICE)
     }
 
-    /** Local addition: answer a command Muse called on this gadget (link.result). */
+    /** Answers a command Muse called on this gadget through link.result. */
     fun commandResult(requestId: String, ok: Boolean, payload: JSONObject? = null, error: String? = null) {
         val result = JSONObject().put("method", "link.result").put("id", requestId).put("ok", ok)
         payload?.let { result.put("payload", it) }; error?.let { result.put("error", it) }
@@ -659,8 +638,8 @@ class MuseConnection(
     }
 
     /**
-     * Local addition: write a file to the Muse's machine (POST /fs/upload), as the SDK's
-     * gadget-side writer does. Only under the apps folder, with a size bound.
+     * Writes a file to the Muse's machine (POST /fs/upload) the way the SDK's gadget-side writer
+     * does. Only under the apps folder, with a size limit.
      */
     suspend fun putFile(path: String, bytes: ByteArray): Boolean {
         val clean = path.trim().trimStart('/')
@@ -692,8 +671,8 @@ class MuseConnection(
     }
 
     /**
-     * Local addition: a file on the Muse's machine, as the SDK's gadgets read one
-     * (muse-gadget-sdk esp32/AGENTS.md: `GET /fs/raw/<path>`, percent-encoded but for its slashes).
+     * Reads a file on the Muse's machine the way the SDK's gadgets do (muse-gadget-sdk
+     * esp32/AGENTS.md: `GET /fs/raw/<path>`, percent-encoded except for its slashes).
      */
     suspend fun file(path: String, limit: Int = 8 * 1024 * 1024): ByteArray? {
         val clean = path.trimStart('/')
@@ -704,12 +683,12 @@ class MuseConnection(
         return reply.body.takeIf { reply.status in 200..299 && it.isNotEmpty() }
     }
 
-    /** Local addition: when set, ask Muse to answer in voice mode so the reply can be fetched as speech. */
+    /** When set, Muse answers in voice mode so the reply can be fetched as speech. */
     @Volatile var voiceReplies = false
 
     /**
-     * Local addition: MP3 of a reply in Muse's own voice, as the SDK's stream_tts does
-     * (GET /api/voice/tts-stream, with the older path as a fallback). Null when Muse has none.
+     * MP3 of a reply in Muse's own voice, as the SDK's stream_tts does (GET /api/voice/tts-stream,
+     * with the older path as a fallback). Null when Muse has none.
      */
     internal suspend fun voiceMp3(messageId: String): ByteArray? {
         val id = java.net.URLEncoder.encode(messageId, "UTF-8").replace("+", "%20")

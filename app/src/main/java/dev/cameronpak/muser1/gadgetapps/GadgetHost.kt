@@ -13,13 +13,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * The `gadget` import module an app binds against: the supported functions of the pinned API, backed by
- * Android (widgets, timers, brightness) or the Muse link (files, state, chat) through callbacks
- * the app service provides. Anything this build does not offer answers ERR_UNSUPPORTED rather
- * than pretending.
- *
- * Imports are serialized onto the Android UI thread because widget operations mutate its view
- * tree. Time-boxed host work (files, state) is asynchronous and completes with EV_DONE.
+ * The `gadget` import module: the functions of the pinned API, answered by Android widgets or
+ * by the Muse link. Imports run on the UI thread because they change a view tree. File and
+ * state requests are asynchronous and finish with EV_DONE.
  */
 internal class GadgetHost(
     private val widgetHost: GadgetWidgetHost,
@@ -32,21 +28,21 @@ internal class GadgetHost(
     private val log: (String) -> Unit,
     private val onStopRequested: () -> Unit,
 ) {
-    /** Bridges the host needs; the app service wires them to the Muse connection. */
+    /** What the host needs from the app service. */
     interface Services {
-        /** True while the gadget's link to the VM is up. */
+        /** Link to the VM is up. */
         fun connected(): Boolean
-        /** Reads a file from the app's VM folder (async: finishes with EV_DONE). */
+        /** Read a file from the app's VM folder. Finishes with EV_DONE. */
         fun fileRead(path: String, offset: Int, maxBytes: Int, opId: Int)
-        /** Saves app state to the VM (async). */
+        /** Save app state to the VM. */
         fun stateSave(name: String, data: ByteArray, opId: Int)
-        /** Loads app state from the VM, falling back to the gadget's local copy (async). */
+        /** Load app state from the VM, or the local copy. */
         fun stateLoad(name: String, maxBytes: Int, opId: Int)
-        /** Sends a chat message as the app; finishes with EV_DONE. */
+        /** Send a chat message as the app. Finishes with EV_DONE. */
         fun chatSend(text: String, opId: Int)
-        /** Chat snapshot for chat_open/chat_latest/chat_text. */
+        /** Chat snapshot for the chat_* calls. */
         fun chatMessages(): List<ChatMessage>
-        /** Muse's current mode, a MUSE_ constant. */
+        /** Muse mode, a MUSE_ constant. */
         fun museMode(): Int
         fun museCaption(): String
     }
@@ -71,14 +67,13 @@ internal class GadgetHost(
     private var frameRateChanged: (() -> Unit)? = null
     private val timers = HashMap<Int, Timer>()
     private var chatFollowing = false
-    private val chatText = HashMap<Int, String>()
 
     private inner class Timer(val id: Int, var periodMs: Int, var repeat: Boolean, var scheduled: Runnable? = null)
 
     fun frameRate(): Int = frameRate
     fun setFrameRateCallback(callback: () -> Unit) { frameRateChanged = callback }
 
-    /** Bounds the app's linear memory; the budget already reserved the app's other footprint. */
+    /** Reserves the module's memory inside the app budget. */
     fun newMemory(limits: MemoryLimits): Memory {
         val maxBytes = limits.maximumPages().toLong() * 65536L
         if (!budget.hasBytes((maxBytes / 2).toInt())) throw FatalException("module memory exceeds the app's budget")
@@ -86,7 +81,7 @@ internal class GadgetHost(
         return com.dylibso.chicory.runtime.ByteArrayMemory(limits)
     }
 
-    /** Registers every import on the store before instantiation. */
+    /** Adds every import to the store. */
     fun register(store: Store) {
         store.addFunction(*ChicoryBridge.hostFunctions(api) { name -> handler(name) }.toTypedArray())
     }
@@ -134,7 +129,7 @@ internal class GadgetHost(
         return result.get() ?: throw FatalException("Android UI call returned no result")
     }
 
-    /** One gadget import, dispatched by name. Longs in, longs out (empty for void). */
+    /** Dispatches one import by name. */
     private fun dispatch(name: String, instance: Instance, args: LongArray): LongArray = when (name) {
         "sys_millis" -> longArrayOf((SystemClock.elapsedRealtime() - startMs).coerceAtMost(Int.MAX_VALUE.toLong()))
         "sys_time" -> longArrayOf(System.currentTimeMillis())
@@ -174,7 +169,7 @@ internal class GadgetHost(
         "ui_animate" -> longArrayOf(widgetHost.animate(args[0].toInt(), args[1].toInt(), args[2].toInt(), args[3].toInt(), args[4].toInt()).toLong())
         "ui_animate_stop" -> longArrayOf(widgetHost.animateStop(args[0].toInt(), args[1].toInt()).toLong())
 
-        // The exotic widgets this build does not render answer honestly instead of half-working.
+        // Widgets this build does not render return ERR_UNSUPPORTED.
         "ui_scroll_to", "ui_roller_select", "ui_scroll_to_view", "ui_navigation", "ui_grid", "ui_grid_cell",
         "ui_image_load", "ui_image_set", "ui_line_points", "ui_chart_series", "ui_chart_set", "ui_chart_push",
         "ui_table_cell", "ui_table_column_width", "ui_scale_needle" -> longArrayOf(Gadget.ERR_UNSUPPORTED.toLong())
@@ -183,7 +178,7 @@ internal class GadgetHost(
 
         "muse_mode" -> longArrayOf(services.museMode().toLong())
         "muse_caption" -> { writeOut(instance, args[0].toInt(), args[1].toInt(), services.museCaption()); longArrayOf() }
-        "muse_talk_key" -> longArrayOf() // the talk button stays Muse's on this gadget
+        "muse_talk_key" -> longArrayOf() // the side button stays Muse's
 
         "chat_open" -> when {
             "chat.read" !in manifest.uses -> longArrayOf(Gadget.ERR_DENIED.toLong())
@@ -311,7 +306,7 @@ internal class GadgetHost(
             }
         }
 
-        // Devices: this gadget registers none, so the whole group answers honestly.
+        // No devices on this gadget, so every dev_* call fails cleanly.
         "dev_count" -> longArrayOf(0)
         "dev_name", "dev_find", "dev_describe", "dev_field", "dev_read", "dev_open", "dev_take",
         "dev_close", "dev_action", "dev_call", "dev_event" -> longArrayOf(Gadget.ERR_NOT_FOUND.toLong())
@@ -391,15 +386,15 @@ internal class GadgetHost(
 
     private fun canvasCall(name: String, instance: Instance, args: LongArray): Long {
         val canvasHandle = args[0].toInt()
-        // cv_text reads its string from the app's memory on the runtime thread; hand the text over.
+        // cv_text reads its string from app memory. Pass the text over.
         val text = if (name == "cv_text") readString(instance, args[7].toInt()) else ""
         widgetHost.canvasCall(canvasHandle, name, args, text)
         return 0L
     }
 
-    // ---- completion, called from any thread by the services ----
+    // completions from the services
 
-    /** Copies an asynchronous read into its reserved Wasm buffer before EV_DONE is delivered. */
+    /** Copies a finished read into its Wasm buffer, then delivers EV_DONE. */
     fun completeOp(opId: Int, result: Int, bytes: ByteArray?): Int {
         pendingOps.remove(opId)
         val pending = pendingBuffers.remove(opId) ?: return result
@@ -429,24 +424,9 @@ internal class GadgetHost(
         return if (pendingOps.add(opId)) opId else null
     }
 
-    /** Chat changed while following: tells the app. */
+    /** Chat changed while the app follows it. */
     fun chatChanged(kind: Int, value: Int) {
         if (chatFollowing) emit(Gadget.EV_CHAT, kind, value)
-    }
-
-    /** Muse's mode changed. */
-    fun modeChanged(mode: Int) {
-        emit(Gadget.EV_MUSE, mode, 0)
-    }
-
-    /** The link came up or down. */
-    fun connectionChanged(up: Boolean) {
-        emit(Gadget.EV_CONNECTION, if (up) 1 else 0, 0)
-    }
-
-    /** The screen went off or on; on_frame pauses while off. */
-    fun screenChanged(on: Boolean) {
-        emit(Gadget.EV_SCREEN, if (on) 1 else 0, 0)
     }
 
     private fun resolvePath(path: String): Pair<String, Int> {
@@ -473,7 +453,7 @@ internal class GadgetHost(
         return end <= memory.pages().toLong() * 65536L
     }
 
-    // ---- memory helpers (runtime thread) ----
+    // memory helpers
 
     private fun readString(instance: Instance, pointer: Int): String {
         if (pointer < 0) throw FatalException("string pointer out of range")
@@ -496,7 +476,7 @@ internal class GadgetHost(
     }
 
     private fun bufferArgs(args: LongArray): Pair<Int, Int> {
-        // ($*~) style: the pointer is the second-to-last arg, the length the last.
+        // buffer args: pointer, then length
         val ptr = args[args.size - 2].toInt()
         val len = args[args.size - 1].toInt()
         if (len < 0) throw FatalException("negative buffer length")

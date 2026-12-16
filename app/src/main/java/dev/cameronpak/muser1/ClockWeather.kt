@@ -19,47 +19,39 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
-/** Foreground-only weather: coordinates are rounded and never persisted or logged. */
+/** Weather while the screen is open. Coordinates are rounded, never stored, never logged. */
 internal object ClockWeather {
-    data class Reading(val place: String, val temperature: Int, val code: Int, val fetched: Long, val humidity: Int? = null, val uv: Double? = null, val isDay: Boolean = true, val uvMax: Double? = null, val forecastAt: Long = -1L)
-    private var cached: Reading? = null
-    private var cachedLanguage: DisplayLanguage? = null
+    data class Reading(val place: String, val temperature: Int, val code: Int, val fetched: Long, val humidity: Int? = null, val uv: Double? = null, val isDay: Boolean = true, val uvMax: Double? = null, val forecastAt: Long = -1L, val high: Int? = null, val low: Int? = null, val rainChance: Int? = null, val celsius: Double = Double.NaN)
+    internal data class CachedForecast(val reading: Reading, val language: DisplayLanguage, val manualPlace: WeatherPlace?) {
+        fun forSource(language: DisplayLanguage, place: WeatherPlace?, elapsed: Long, wallMillis: Long): Reading? =
+            reading.takeIf { this.language == language && manualPlace == place && cacheFresh(it, elapsed, wallMillis) }
+    }
+
+    const val REQUEST_CODE = 741
+    @Volatile private var cached: CachedForecast? = null
     private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build()
     fun locale(context: Context): Locale = when(UiText.language(context)) {
         DisplayLanguage.KO -> Locale.KOREAN; DisplayLanguage.JA -> Locale.JAPANESE; DisplayLanguage.EN -> Locale.ENGLISH
     }
     fun permitted(context: Context) = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    fun request(host: Activity) = host.requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), 741)
-    @Suppress("MissingPermission", "DEPRECATION")
+    fun request(host: Activity) = host.requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), REQUEST_CODE)
+
     suspend fun load(context: Context, forceRefresh: Boolean = false): Reading {
         if(BuildConfig.DEMO) return Reading("Sample City",24,2,SystemClock.elapsedRealtime(),62,3.2,true,5.1,System.currentTimeMillis()/1000)
-        check(permitted(context))
-        cached?.takeIf { !forceRefresh && cacheFresh(it,SystemClock.elapsedRealtime(),System.currentTimeMillis()) && cachedLanguage==UiText.language(context) }?.let { return it }
-        val manager = context.getSystemService(LocationManager::class.java)
-        val providers = manager.getProviders(true).filter { it != LocationManager.PASSIVE_PROVIDER }
-        val recent = providers.mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
-            .filter { SystemClock.elapsedRealtimeNanos()-it.elapsedRealtimeNanos in 0..(10*60_000_000_000L) }
-            .maxByOrNull { it.elapsedRealtimeNanos }
-        val location = recent ?: withTimeout(25_000) {
-            suspendCancellableCoroutine<Location> { continuation ->
-                val listener = object : LocationListener {
-                    override fun onLocationChanged(location: Location) {
-                        manager.removeUpdates(this)
-                        if(continuation.isActive) continuation.resume(location)
-                    }
-                }
-                continuation.invokeOnCancellation { manager.removeUpdates(listener) }
-                var registered = false
-                providers.forEach { provider ->
-                    if(runCatching { manager.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper()) }.isSuccess) registered=true
-                }
-                if(!registered) continuation.cancel(IllegalStateException("Location unavailable"))
+        // A saved ZIP code or city replaces the device's location, so no permission is needed then.
+        val manual=WeatherSettings.place(context)
+        if(manual==null) check(permitted(context))
+        val language = UiText.language(context)
+        if (!forceRefresh) {
+            cached?.forSource(language, manual, SystemClock.elapsedRealtime(), System.currentTimeMillis())?.let {
+                return it
             }
         }
-        val lat = (location.latitude*100).roundToInt()/100.0
-        val lon = (location.longitude*100).roundToInt()/100.0
-        return withContext(Dispatchers.IO) {
-            val place = try { withTimeoutOrNull(5_000) {
+        val (lat, lon) = if (manual != null) manual.latitude to manual.longitude else deviceLocation(context).let {
+            ((it.latitude * 100).roundToInt() / 100.0) to ((it.longitude * 100).roundToInt() / 100.0)
+        }
+        val value = withContext(Dispatchers.IO) {
+            val place = manual?.label ?: try { withTimeoutOrNull(5_000) {
                 if(android.os.Build.VERSION.SDK_INT >= 33 && Geocoder.isPresent()) suspendCancellableCoroutine<String?> { c ->
                     Geocoder(context, locale(context)).getFromLocation(lat,lon,1,object:Geocoder.GeocodeListener {
                         override fun onGeocode(addresses: MutableList<android.location.Address>) {
@@ -71,13 +63,41 @@ internal object ClockWeather {
                 } else null
             } } catch(e: Exception) { ensureActive(); null }
                 ?: UiText.text(context,"현재 지역","現在地","Current area")
-            val request = Request.Builder().url("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,relative_humidity_2m,is_day&hourly=uv_index&daily=uv_index_max&forecast_days=1&timeformat=unixtime&timezone=auto").build()
-            val value = client.newCall(request).execute().use { response ->
+            val request = Request.Builder().url("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,relative_humidity_2m,is_day&hourly=uv_index&daily=uv_index_max,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timeformat=unixtime&timezone=auto").build()
+            client.newCall(request).execute().use { response ->
                 check(response.isSuccessful)
                 decode(response.body!!.string(), place, SystemClock.elapsedRealtime())
             }
-            ensureActive()
-            cached=value; cachedLanguage=UiText.language(context); value
+        }
+        currentCoroutineContext().ensureActive()
+        cached = CachedForecast(value, language, manual)
+        return value
+    }
+
+    @Suppress("MissingPermission")
+    private suspend fun deviceLocation(context: Context): Location {
+        val manager = context.getSystemService(LocationManager::class.java)
+        val providers = manager.getProviders(true).filter { it != LocationManager.PASSIVE_PROVIDER }
+        val recent = providers.mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+            .filter { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos in 0..(10 * 60_000_000_000L) }
+            .maxByOrNull { it.elapsedRealtimeNanos }
+        return recent ?: withTimeout(25_000) {
+            suspendCancellableCoroutine { continuation ->
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) {
+                        manager.removeUpdates(this)
+                        if (continuation.isActive) continuation.resume(location)
+                    }
+                }
+                continuation.invokeOnCancellation { manager.removeUpdates(listener) }
+                var registered = false
+                providers.forEach { provider ->
+                    if (runCatching { manager.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper()) }.isSuccess) {
+                        registered = true
+                    }
+                }
+                if (!registered) continuation.cancel(IllegalStateException("Location unavailable"))
+            }
         }
     }
     internal fun decode(json: String, place: String, fetched: Long): Reading {
@@ -96,7 +116,7 @@ internal object ClockWeather {
         val uv=index?.let { uvValues?.optDouble(it) }?.takeIf { it.isFinite() && it>=0 }
         val daily=root.optJSONObject("daily")
         val days=daily?.optJSONArray("time")
-        // UNIX timestamps are UTC; convert both instants to the API location's calendar date.
+        // The API returns UTC timestamps, so compare dates in its own time zone.
         val zone=runCatching { java.time.ZoneId.of(root.optString("timezone","UTC")) }.getOrElse {
             java.time.ZoneOffset.ofTotalSeconds(root.optInt("utc_offset_seconds",0).coerceIn(-64800,64800))
         }
@@ -105,7 +125,10 @@ internal object ClockWeather {
             val day=days.optLong(it,-1);day>=0 && date(day)==date(stamp)
         }
         val uvMax=dayIndex?.let { daily?.optJSONArray("uv_index_max")?.optDouble(it) }?.takeIf { it.isFinite() && it>=0 }
-        return Reading(place,temperature.roundToInt(),current.getInt("weather_code"),fetched,humidity,uv,current.optInt("is_day",1)!=0,uvMax,stamp)
+        fun dailyInt(name:String)=dayIndex?.let { daily?.optJSONArray(name)?.optDouble(it) }?.takeIf { it.isFinite() }?.roundToInt()
+        val high=dailyInt("temperature_2m_max");val low=dailyInt("temperature_2m_min")
+        val rain=dailyInt("precipitation_probability_max")?.takeIf { it in 0..100 }
+        return Reading(place,temperature.roundToInt(),current.getInt("weather_code"),fetched,humidity,uv,current.optInt("is_day",1)!=0,uvMax,stamp,high,low,rain,temperature)
     }
     internal fun cacheFresh(reading:Reading,elapsed:Long,wallMillis:Long):Boolean =
         elapsed-reading.fetched in 0 until 15*60_000L && reading.forecastAt>=0 &&

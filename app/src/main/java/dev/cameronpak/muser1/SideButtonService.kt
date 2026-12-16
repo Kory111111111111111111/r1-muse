@@ -13,7 +13,7 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 
-/** Global side-button routing. No window content or Muse credentials are requested. */
+/** Routes the side button globally. It never reads window content or Muse credentials. */
 class SideButtonService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val gesture = SideButtonGesture()
@@ -79,7 +79,7 @@ class SideButtonService : AccessibilityService() {
             return false
         }
         if (event.keyCode != KeyEvent.KEYCODE_PAIRING) return false
-        // Local addition: the Setup check probes this to tell a working key map from a missing one.
+        // The setup check probes this to tell a working key map from a missing one.
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) lastPairingKeyAt = SystemClock.uptimeMillis()
         if (!power.isInteractive) { cancelGesture(); return true }
         when (event.action) {
@@ -154,19 +154,22 @@ class SideButtonService : AccessibilityService() {
     }
 
     private fun executeLockTap() {
-        // Local addition: Settings can reassign the tap (rest/lock, back outside the app, camera).
+        // Settings can give the tap another job: rest/lock, back outside the app, camera.
         when (getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getString("side_button_tap", "lock")) {
             "camera" -> if (power.isInteractive && !locked) {
                 cancelGesture()
-                MainActivity.cameraFromService = true // keep the Muse link alive across the camera, like in-app camera entries
+                MainActivity.cameraFromService = true // keep the link alive across the camera, as in-app entries do
                 startActivity(Intent(this, CameraActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 return
             }
-            "back" -> if (MainActivity.foreground == null && !locked && performGlobalAction(GLOBAL_ACTION_BACK)) return
+            "back" -> {
+                if (MainActivity.foreground?.handleBack() == true) return
+                if (MainActivity.foreground == null && !locked && performGlobalAction(GLOBAL_ACTION_BACK)) return
+            }
         }
-        // Local change: in simple mode a tap rests or wakes the screen and keeps the connection.
+        // In simple mode a tap rests or wakes the screen and keeps the connection.
         if (MainActivity.foreground?.toggleRest() == true) return
-        // Local addition: the r1 has no Back key. Outside this app (Android settings and the like) a tap goes back.
+        // The r1 has no Back key, so outside this app a tap goes back.
         if (MainActivity.foreground == null && !locked && performGlobalAction(GLOBAL_ACTION_BACK)) return
         MainActivity.foreground?.prepareForLock()
         if (!performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN))
@@ -233,7 +236,7 @@ class SideButtonService : AccessibilityService() {
         internal var instance: SideButtonService? = null
             private set
 
-        /** Uptime of the last side-button press that reached this service; 0 means none has. */
+        /** Uptime of the last side-button press this service saw, or 0 for none. */
         internal var lastPairingKeyAt: Long = 0
             private set
 

@@ -11,12 +11,12 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import java.io.File
 
-/** Local addition: loops one of the paired Muse's own animation clips, muted, inside a rounded square. */
+/** Loops one of the paired Muse's own clips, muted, inside a rounded square. */
 internal class AvatarVideo(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
     private var player: MediaPlayer? = null
     private var surface: Surface? = null
     private var file: File? = null
-    /** Told when frames start or stop, so the still underneath can hide or show. */
+    /** Fires when frames start or stop, so the still under it can hide. */
     var onPlaying: (Boolean) -> Unit = {}
 
     init {
@@ -33,7 +33,7 @@ internal class AvatarVideo(context: Context) : TextureView(context), TextureView
 
     private var oneShot: File? = null
     private var afterOneShot: (() -> Unit)? = null
-    /** Play a clip once over the looping one, then return to it. */
+    /** Play a clip once over the loop, then go back to it. */
     fun playOnce(clip: File, done: () -> Unit = {}) {
         if (surface == null) { done(); return }
         oneShot = clip; afterOneShot = done; restart()
@@ -47,7 +47,7 @@ internal class AvatarVideo(context: Context) : TextureView(context), TextureView
 
     private var fileStamp = 0L
     fun play(next: File?) {
-        // The same path with a newer file is a refreshed avatar: reload it.
+        // Same path with a newer file means a refreshed avatar, so reload.
         val stamp = next?.lastModified() ?: 0L
         if (next?.path == file?.path && stamp == fileStamp && (player != null || next == null)) return
         file = next; fileStamp = stamp

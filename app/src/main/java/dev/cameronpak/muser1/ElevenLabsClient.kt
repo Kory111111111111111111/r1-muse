@@ -14,7 +14,7 @@ import kotlin.coroutines.resumeWithException
 internal class ElevenLabsConfig(val apiKey: String, val voiceId: String)
 internal class ElevenLabsFailure(val status: Int) : IOException("ElevenLabs HTTP $status")
 
-/** Never log request bodies, transcripts, credentials, or server error bodies. */
+/** Do not log request bodies, transcripts, credentials or server error text. */
 internal class ElevenLabsClient(
     private val config: ElevenLabsConfig,
     private val baseUrl: String = "https://api.elevenlabs.io",

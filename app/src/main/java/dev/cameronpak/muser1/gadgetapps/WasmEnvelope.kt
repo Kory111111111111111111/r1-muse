@@ -1,6 +1,6 @@
 package dev.cameronpak.muser1.gadgetapps
 
-/** Bounded envelope inspection only; a runtime must still validate the complete module. */
+/** Reads the gadget.manifest section. The runtime still validates the whole module. */
 internal object WasmEnvelope {
     const val MAX_BYTES = 256 * 1024
     private val magic = byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)

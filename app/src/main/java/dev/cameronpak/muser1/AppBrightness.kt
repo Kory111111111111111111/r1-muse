@@ -8,7 +8,7 @@ import android.os.Bundle
 import android.view.Window
 import java.util.WeakHashMap
 
-/** Main-thread window registry also updates an already open settings/child dialog. */
+/** Open windows, tracked on the main thread, so a new level also reaches an open dialog. */
 internal object AppBrightness {
     private val windows=WeakHashMap<Window,Unit>()
     private fun settings(context:Context):ScreenBrightness {
@@ -33,7 +33,7 @@ internal object AppBrightness {
     }
 }
 
-/** Apply before the first frame and again when returning from another activity. */
+/** Applied on create, before the first frame, then again on resume. */
 open class MuseActivity:Activity() {
     override fun onCreate(savedInstanceState:Bundle?) {super.onCreate(savedInstanceState);AppBrightness.apply(this,window)}
     override fun onResume(){super.onResume();AppBrightness.apply(this,window)}
@@ -43,7 +43,7 @@ open class MuseDialog(context:Context,theme:Int):Dialog(context,theme) {
     override fun onStart(){super.onStart();AppBrightness.apply(context,window)}
 }
 
-/** Builder.create is used by both create().show() and Builder.show(). */
+/** Both show() paths go through create(), so the window is set here. */
 internal class MuseAlertDialogBuilder(private val owner:Context):AlertDialog.Builder(owner) {
     override fun create():AlertDialog = super.create().also {AppBrightness.apply(owner,it.window)}
 }

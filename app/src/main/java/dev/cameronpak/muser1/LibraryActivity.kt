@@ -1,10 +1,8 @@
 package dev.cameronpak.muser1
 
 import android.Manifest
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -15,7 +13,10 @@ import android.widget.*
 import kotlinx.coroutines.*
 import java.util.UUID
 
-/** Local saved copies and text memos. Explicit transcription sends audio to ElevenLabs; task extraction sends memo text to Muse. */
+/**
+ * Saved copies and text memos. An explicit transcription sends audio to ElevenLabs, and task
+ * extraction sends memo text to Muse.
+ */
 class LibraryActivity : MuseActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var storage: LibraryStore
@@ -155,7 +156,7 @@ class LibraryActivity : MuseActivity() {
         val app=application as MuseApp
         val credentials=app.store.credentials() ?: return
         dialog=MuseAlertDialogBuilder(this).setTitle(t("메모를 할 일로 정리", "メモをタスクに整理", "Turn memo into tasks"))
-            .setMessage(t("이 메모를 Muse에 보내 할 일을 추립니다. 결과를 수정한 뒤 별도 목록으로 저장합니다.", "メモをMuseに送りタスクを抽出します。確認後、別のリストに保存します。", "Send this memo to Muse to extract tasks. Review before saving a separate list."))
+            .setMessage(t("Muse로 할 일을 추려 새 목록으로 저장합니다.", "Museでタスクを抽出し、別リストに保存します。", "Muse extracts tasks into a new list."))
             .setNegativeButton(t("취소", "キャンセル", "Cancel"),null)
             .setPositiveButton(t("정리하기", "整理する", "Extract tasks")) { _,_->
                 val result=CompletableDeferred<String>()
@@ -197,8 +198,8 @@ class LibraryActivity : MuseActivity() {
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),7); return }
         val config=(application as MuseApp).store.elevenLabs()
         if(config==null) { Toast.makeText(this,t("ElevenLabs 등록이 필요합니다", "ElevenLabsの設定が必要です", "Configure ElevenLabs first"),Toast.LENGTH_LONG).show(); return }
-        val d=MuseAlertDialogBuilder(this).setTitle(t("음성 메모 · 최대 60초", "音声メモ · 最大60秒", "Voice memo · up to 60s"))
-            .setMessage(t("녹음 후 ElevenLabs로 글자를 변환합니다. 확인 후 기기에 저장하며 Muse에는 보내지 않습니다.", "音声はElevenLabsで文字に変換します。確認後に端末へ保存し、Museには送りません。", "ElevenLabs transcribes the audio. Review and save text locally; nothing is sent to Muse."))
+        val d=MuseAlertDialogBuilder(this).setTitle(t("음성 메모 · 최대 60초", "音声メモ · 最大60秒", "Voice memo · 60s max"))
+            .setMessage(t("ElevenLabs로 변환해 기기에만 저장합니다.", "ElevenLabsで変換し端末に保存します。", "Transcribed via ElevenLabs and saved locally."))
             .setNegativeButton(t("취소", "キャンセル", "Cancel"),null).setPositiveButton(t("녹음 시작", "録音開始", "Record"),null).create()
         fun finishCapture() {
             val active=recorder ?: return

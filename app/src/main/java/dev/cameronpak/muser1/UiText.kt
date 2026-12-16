@@ -41,7 +41,7 @@ internal object UiText {
         listOf("사이드 버튼 설정", "サイドボタン設定", "Side button settings"), listOf("Muse로 돌아가기", "Museに戻る", "Back to Muse"),
         listOf("화면 기록 지우기", "画面の履歴を消去", "Clear display history"),
         listOf("화면 기록을 지울까요?", "画面の履歴を消去しますか？", "Clear display history?"),
-        listOf("이 기기의 화면 기록만 지웁니다. Meta Muse의 대화와 기억은 유지됩니다.", "この端末の画面履歴だけを消去します。Meta Museの会話と記憶は残ります。", "This clears only this r1's display history. Your conversation remains in Meta Muse, and Muse still remembers earlier turns."),
+        listOf("이 기기의 화면 기록만 지웁니다. Muse 계정의 대화는 유지됩니다.", "この端末の画面履歴だけを消去します。Museアカウントの会話は残ります。", "Clears history on this R1 only. Your Muse account keeps it."),
         listOf("취소", "キャンセル", "Cancel"), listOf("지우기", "消去", "Clear"),
         listOf("최신 메시지로 이동", "最新のメッセージへ", "Scroll to latest message"),
         listOf("연결 중", "接続中", "CONNECTING"), listOf("연결 끊김", "接続なし", "DISCONNECTED"),

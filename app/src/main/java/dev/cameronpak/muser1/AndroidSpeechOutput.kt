@@ -11,7 +11,7 @@ import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.UUID
 
-/** Android speech, including initialization, long replies, interruption, and completion. Call on main. */
+/** Android speech: setup, long replies, interruption, completion. Call on the main thread. */
 internal class AndroidSpeechOutput(private val context: Context, private val onState: (String) -> Unit) {
     private val handler = Handler(Looper.getMainLooper())
     private val manager = context.getSystemService(AudioManager::class.java)
@@ -35,7 +35,7 @@ internal class AndroidSpeechOutput(private val context: Context, private val onS
     private fun initialize(result: Int) {
         if (closed) return
         if (result != TextToSpeech.SUCCESS) { fail("SPEECH UNAVAILABLE"); return }
-        // Local change: start in the display language instead of always Korean.
+        // Starts in the display language, not always Korean.
         val start = when (UiText.language(context)) { DisplayLanguage.KO -> Locale.KOREA; DisplayLanguage.JA -> Locale.JAPAN; DisplayLanguage.EN -> Locale.US }
         if (engine.setLanguage(start) < 0) { fail("SPEECH UNAVAILABLE"); return }
         engine.voices?.firstOrNull { it.locale.language == start.language && !it.isNetworkConnectionRequired }?.let { engine.voice = it }

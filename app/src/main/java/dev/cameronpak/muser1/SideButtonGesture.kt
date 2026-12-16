@@ -43,7 +43,7 @@ internal class SideButtonGesture {
             canceled -> if (holdDelivered) Action.CANCEL else Action.NONE
             holdDelivered -> Action.FINISH
             !holdHandled && now - start in 0 until HOLD_MS -> if (playbackPress) Action.INTERRUPT else Action.LOCK
-            else -> Action.NONE // A hold whose timer was delayed must never become a lock tap.
+            else -> Action.NONE // A delayed hold timer must not turn into a lock tap.
         }
         cancel()
         return action
@@ -62,7 +62,7 @@ internal class SideButtonGesture {
     companion object { const val HOLD_MS = 300L }
 }
 
-/** Coordinates single-tap delay vs double-tap without changing single-press gesture invariants. */
+/** Adds the single-tap delay and the double-tap on top of [SideButtonGesture]. */
 internal class SideButtonMultiPress {
     enum class Outcome { RUN_NOW, DELAY_LOCK, DOUBLE_TAP, IGNORE }
 
@@ -70,7 +70,7 @@ internal class SideButtonMultiPress {
         private set
     private var awaitingSecondUp = false
 
-    /** Call on ACTION_DOWN before gesture.down. Returns true when an expired single-tap lock should flush first. */
+    /** Call on ACTION_DOWN before [SideButtonGesture.down]. True when an expired tap lock should fire first. */
     fun onDown(now: Long, enabled: Boolean): Boolean {
         val pending = pendingLockAt
         if (pending != null && enabled && now - pending in 0..DOUBLE_TAP_MS) {

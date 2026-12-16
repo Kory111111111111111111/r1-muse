@@ -1,14 +1,13 @@
 package dev.cameronpak.muser1
 
 import android.content.Context
-import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 
-/** Full-width rows avoid platform AlertDialog's large insets on a 240x320 screen. */
+/** Full-width rows. A platform AlertDialog wastes too much of a 240x320 screen on insets. */
 internal class BrightnessDialog(context:Context):MuseDialog(context,R.style.Theme_Muse) {
     internal lateinit var listView:ListView
     private fun dp(n:Int)=(n*context.resources.displayMetrics.density).toInt()
@@ -18,7 +17,7 @@ internal class BrightnessDialog(context:Context):MuseDialog(context,R.style.Them
         val root=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(10),0,dp(10),dp(6));setBackgroundColor(MuseTheme.background)}
         val head=LinearLayout(context).apply{gravity=Gravity.CENTER_VERTICAL}
         head.addView(TextView(context).apply{text=t("화면 밝기","画面の明るさ","Screen brightness");textSize=16f;setTextColor(MuseTheme.ink);maxLines=2},LinearLayout.LayoutParams(0,-2,1f))
-        head.addView(Button(context).apply{text=t("닫기","閉じる","Close");isAllCaps=false;textSize=12f;setTextColor(MuseTheme.accentBright(context));minimumWidth=0;minWidth=0;setPadding(0,0,0,0);setOnClickListener{dismiss()}},LinearLayout.LayoutParams(dp(60),dp(48)))
+        head.addView(Button(context).apply{text=t("닫기","閉じる","Close");isAllCaps=false;textSize=12f;setTextColor(MuseTheme.accentBright(context));minimumWidth=0;minWidth=0;setPadding(0,0,0,0);setOnClickListener{MuseTheme.haptic(this,MuseTheme.Haptic.TAP);dismiss()}},LinearLayout.LayoutParams(dp(60),dp(48)))
         root.addView(head,LinearLayout.LayoutParams(-1,dp(56)))
         val levels=ScreenBrightness.levels
         val labels=levels.map {if(it==ScreenBrightness.SYSTEM)t("시스템","システム","System")else "$it%"}
@@ -31,7 +30,7 @@ internal class BrightnessDialog(context:Context):MuseDialog(context,R.style.Them
                 }
             }
             setItemChecked(levels.indexOf(AppBrightness.level(context)),true)
-            setOnItemClickListener {_,_,index,_->AppBrightness.set(context,levels[index]);dismiss()}
+            setOnItemClickListener {_,_,index,_->MuseTheme.haptic(this,MuseTheme.Haptic.SELECT);AppBrightness.set(context,levels[index]);dismiss()}
         }
         root.addView(listView,LinearLayout.LayoutParams(-1,0,1f))
         setContentView(root)

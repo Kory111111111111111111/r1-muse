@@ -273,8 +273,8 @@ class PairingServer(
     } catch (_: Exception) { false }
     private fun firstPartyApi(value: String) = try { java.net.URI(value).let { uri ->
         val host = uri.host?.lowercase()?.trimEnd('.') ?: return@let false
-        // Same rules MuseConnection enforces at connect time (https, no userinfo, standard port): credentials that
-        // cannot connect must be rejected here, or they are stored broken until the next re-pair.
+        // The same rules MuseConnection enforces at connect time: https, no userinfo, standard port.
+        // Reject anything else here, or it is stored broken until the next re-pair.
         uri.scheme.equals("https", true) && uri.userInfo == null && (uri.port == -1 || uri.port == 443) && (host == "api.muse.ai" || host.endsWith(".api.muse.ai"))
     } } catch (_: Exception) { false }
     private fun firstPartyNoise(value: String) = value.lowercase().let { host -> host == "hatch.metaaivm.com" || host.endsWith(".metaaivm.com") || host.endsWith(".muse.ai") }

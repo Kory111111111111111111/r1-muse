@@ -66,4 +66,17 @@ class ClockWeatherTest {
         assertFalse(ClockWeather.cacheFresh(reading,920_000,time*1000))
         assertFalse(ClockWeather.cacheFresh(reading,20_000,(time-3600)*1000))
     }
+
+    @Test fun cacheRequiresTheSameLocationSourceAndCoordinates() {
+        val time = stamp("2026-10-06T16:45:00Z")
+        val place = WeatherPlace(45.0, -70.0, "Springfield")
+        val sameName = WeatherPlace(40.0, -75.0, place.label)
+        val reading = ClockWeather.decode(uvFixture(time), place.label, 10_000)
+        val forecast = ClockWeather.CachedForecast(reading, DisplayLanguage.EN, place)
+
+        assertEquals(reading, forecast.forSource(DisplayLanguage.EN, place, 20_000, time * 1_000))
+        assertNull(forecast.forSource(DisplayLanguage.EN, null, 20_000, time * 1_000))
+        assertNull(forecast.forSource(DisplayLanguage.EN, sameName, 20_000, time * 1_000))
+        assertNull(forecast.forSource(DisplayLanguage.JA, place, 20_000, time * 1_000))
+    }
 }

@@ -56,7 +56,7 @@ internal object LocalClock {
 }
 class ClockReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){if(i.action=="fire"){if(LocalClock.fire(c,i.data?.lastPathSegment?:return))c.startForegroundService(Intent(c,ClockRingService::class.java))}else if(i.action==AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED){if(LocalClock.exact(c))LocalClock.restore(c)else paused(c)}else if(i.action in setOf(Intent.ACTION_BOOT_COMPLETED,Intent.ACTION_MY_PACKAGE_REPLACED,Intent.ACTION_TIME_CHANGED,Intent.ACTION_TIMEZONE_CHANGED))LocalClock.restore(c)}}
 private fun paused(c:Context){
-    // The permission was taken away: Android already cancelled every scheduled alarm. Say so instead of dying quietly.
+    // Permission was removed, so Android dropped every alarm. Tell the owner instead of failing silently.
     val nm=c.getSystemService(NotificationManager::class.java)
     nm.createNotificationChannel(NotificationChannel("clock-paused","Alarms",NotificationManager.IMPORTANCE_HIGH))
     nm.notify(7302,Notification.Builder(c,"clock-paused").setSmallIcon(android.R.drawable.ic_lock_idle_alarm)

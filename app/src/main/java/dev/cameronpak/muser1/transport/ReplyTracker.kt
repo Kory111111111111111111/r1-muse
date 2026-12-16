@@ -8,38 +8,36 @@ internal class ReplyTracker(
     private val onUserTranscript: (String) -> Unit = {},
     private val onReply: (String, String, Boolean) -> Unit,
 ) {
-    /** Local addition: this gadget's node ID, used to verify `chat_context.device_id` ownership. */
+    /** This gadget's node ID, checked against `chat_context.device_id` to prove ownership. */
     var ourDeviceId: String = ""
     /**
-     * Local addition: a finished Muse message that is not a reply to this gadget's own turn:
-     * something Muse sent on its own, or its answer to a message typed on the phone or the web.
-     * `parent` is the message id this one answers ("reply_to_message_id"), blank when it answers nothing —
-     * the caller uses it to speak only about turns this device opened.
+     * A finished Muse message that does not answer this gadget's own turn: something Muse sent by
+     * itself, or an answer to a message typed on the phone or the web. `parent` is the message id
+     * it answers ("reply_to_message_id"), blank when there is none.
      */
     var onOutside: (id: String, text: String, parent: String, messageSeq: Long) -> Unit = { _, _, _, _ -> }
-    /** Local addition: structured ownership metadata for outside messages when the caller uses [OutsideRouting]. */
+    /** Ownership metadata for outside messages, when the caller uses [OutsideRouting]. */
     var onOutsideCandidate: ((id: String, text: String, candidate: OutsideRouting.Candidate) -> Unit)? = null
-    /** Local addition: every user question visible on this account's stream, with its message id and chat
-     *  sequence. The caller compares against its own acknowledged ids to notice questions asked on another
-     *  surface, and matches the chat sequence to tell that conversation's answer from proactive news. */
+    /** Every user question on this account's stream, with its message id and chat sequence. The
+     *  caller compares these with its own acknowledged ids to spot questions asked elsewhere. */
     var onUserMessage: (id: String, seq: Long) -> Unit = { _, _ -> }
-    /** Local addition: user question with protocol-resolved ownership (`own` is true only for this gadget). */
+    /** A user question with ownership worked out by the protocol. `own` is true only for this gadget. */
     var onUserMessageClassified: ((id: String, seq: Long, own: Boolean) -> Unit)? = null
     var log: (String) -> Unit = {}
     /** True when the id belongs to a message this gadget sent or a reply to it. */
     fun isOwn(id: String): Boolean = id in userIds || id in messageIds || id in ownUserIds || id in ownMessageIds
-    /** Local addition: seed acknowledged R1 user message IDs across reconnects. */
+    /** Seeds acknowledged user message IDs across reconnects. */
     fun seedOwnUserIds(ids: Collection<String>) {
         ids.filter { it.isNotBlank() }.forEach { remember(ownUserIds, it) }
     }
-    /** Local addition: pictures Muse puts in the chat (a `delta.presentation` of kind `image_options`): file paths on the Muse's machine. */
+    /** Pictures Muse puts in the chat, as file paths on Muse's machine (a `delta.presentation` of kind `image_options`). */
     var onImages: (id: String, paths: List<String>) -> Unit = { _, _ -> }
     private val imagesSeen = mutableSetOf<String>()
-    /** Local addition: Muse's own activity ("working", "online"), so the gadget can show it at work. */
+    /** Muse's own activity ("working", "online"), so the screen can show it at work. */
     var onActivity: (String) -> Unit = {}
     /**
-     * Local addition: Muse's tap-to-answer choices, as in the SDK's reply option selection
-     * (esp32/docs/reply-option-selection.md): a `kind: "option"` widget on an assistant message.
+     * Muse's tap-to-answer choices, from a `kind: "option"` widget on an assistant message
+     * (muse-gadget-sdk esp32/docs/reply-option-selection.md).
      */
     var onOptions: (messageId: String, widgetId: String, labels: List<String>) -> Unit = { _, _, _ -> }
     private val optionsSeen = mutableSetOf<String>()
@@ -67,9 +65,8 @@ internal class ReplyTracker(
         }
     }
     /**
-     * Local addition: the rest of what the web chat shows. "status": what Muse is doing right now (text);
-     * "browser": a browser task (id, title, state, domain, url, shot); "card": a result card such as a
-     * hotel list (id, text).
+     * The rest of what the web chat shows: "status" (what Muse is doing now), "browser" (id, title,
+     * state, domain, url, shot) and "card" (a result such as a hotel list).
      */
     var onExtra: (kind: String, data: JSONObject) -> Unit = { _, _ -> }
     private val cardsSeen = mutableSetOf<String>()
@@ -318,8 +315,8 @@ internal class ReplyTracker(
         val seq = json.optLong("seq", 0)
         // message.user uses the stored chat sequence, which can precede live status/snapshot sequences.
         // Bind it by the acknowledged ID and deduplicate its text instead of the subscription cursor.
-        // Local fix: message.assistant does the same. Muse's follow-up answer after a lookup ("one sec",
-        // then the result) arrives only as a stored message, and the cursor check used to drop it.
+        // message.assistant does the same. Muse's follow-up answer after a lookup ("one sec", then
+        // the result) arrives only as a stored message, and the cursor check used to drop it.
         // Both are deduplicated by message ID below.
         val stored = json.optString("event").let { it == "message.user" || it == "message.assistant" || it == "delta.presentation" }
         if (seq > 0 && seq <= lastSeq && !stored) return
@@ -329,7 +326,7 @@ internal class ReplyTracker(
             val doing = clean(p.optString("activity_detail")).ifBlank { clean(p.optString("activity_text")) }
             onExtra("status", JSONObject().put("text", if (p.optString("activity_code") == "working") doing else ""))
         }
-        // Local diagnostic: the shape of each event (names, lengths, id tails), never its content.
+        // Debug output: the shape of each event (names, lengths, id tails), never its content.
         json.optJSONObject("payload").let { p ->
             if (p != null) captureMetadata(json, p)
             val originTag = if (p != null) deviceOrigin(json, p).name else "UNKNOWN"
@@ -370,9 +367,9 @@ internal class ReplyTracker(
             if (id.isNotBlank() && paths.isNotEmpty() && imagesSeen.add(id)) onImages(id, paths)
             return
         }
-        // Local addition: user questions are classified by device_id and/or acked ID. When an active
-        // turn has not yet received its HTTP ack, non-foreign user messages wait in `pending` so
-        // deliver() resolves them after ack() sets `userMessageId`.
+        // User questions are classified by device_id and acked ID. Until an active turn gets its
+        // HTTP ack, non-foreign user messages wait in `pending`, and deliver() resolves them once
+        // ack() sets `userMessageId`.
         if (json.optString("event") == "message.user") json.optJSONObject("payload")?.let { p ->
             val id = p.optString("message_id").ifBlank { p.optString("id") }
             if (id.isNotBlank()) {

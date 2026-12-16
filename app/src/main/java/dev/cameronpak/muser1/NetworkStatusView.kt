@@ -14,7 +14,7 @@ import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import android.view.View
 
-/** Read-only foreground status. Never reads or stores SSIDs, phone numbers or SIM identifiers. */
+/** Read-only status. It never reads or stores SSIDs, phone numbers or SIM ids. */
 internal class NetworkStatusView(context: Context): View(context) {
     private val handler=Handler(Looper.getMainLooper())
     private val ink=Paint(Paint.ANTI_ALIAS_FLAG)
