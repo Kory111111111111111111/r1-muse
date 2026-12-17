@@ -11,6 +11,8 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -272,6 +274,77 @@ internal class AnswerCard(context: Context, private val kind: String, private va
             val tap = hypot(e.x - downX, e.y - downY) < dp(24f)
             val swipeDown = e.y - downY > dp(60f) && e.y - downY > kotlin.math.abs(e.x - downX)
             if (tap || swipeDown) { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); onDone() }
+        }
+        return true
+    }
+}
+/**
+ * Local addition: how tight the circle around a pale avatar clip is. Shows a frame of the owner's own clip
+ * inside the circle, as the main screen will, and a slider for how much of the clip the circle leaves out.
+ * The value is the share of the clip's side left out, in percent (0 to 50).
+ */
+@SuppressLint("ViewConstructor")
+internal class CutPicker(context: Context, private var shape: Int, private var value: Int, private val accent: Int, private val frame: android.graphics.Bitmap?,
+                         private val pale: Boolean, private val onChange: (Int, Int) -> Unit, private val onDone: () -> Unit) : View(context) {
+    /** The shapes on offer, as corner radius in percent of the side: circle, squircle, rounded, square. */
+    private val shapes = intArrayOf(50, 35, 20, 0)
+    private val chipY get() = trackY - dp(64f)
+    private fun chipX(i: Int) = width / 2f + (i - 1.5f) * dp(58f)
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val circle = android.graphics.Path()
+    private fun dp(v: Float) = v * resources.displayMetrics.density
+    private val trackLeft get() = dp(44f); private val trackRight get() = width - dp(44f); private val trackY get() = height - dp(78f)
+    init { defaultFocusHighlightEnabled = false }
+    override fun onDraw(c: Canvas) {
+        c.drawColor(Color.BLACK)
+        text.typeface = Typeface.MONOSPACE; text.letterSpacing = .2f; text.textSize = dp(15f); text.color = Color.WHITE; text.isFakeBoldText = true
+        c.drawText(UiText.translate(context, "AVATAR SHAPE"), width / 2f, dp(46f), text); text.letterSpacing = 0f; text.isFakeBoldText = false
+        p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f); p.strokeCap = Paint.Cap.ROUND; p.color = Color.WHITE
+        c.drawLine(dp(38f), dp(30f), dp(28f), dp(40f), p); c.drawLine(dp(28f), dp(40f), dp(38f), dp(50f), p); p.style = Paint.Style.FILL
+        // The owner's own clip inside the circle; a tighter cut shows less of it, larger.
+        val top = dp(66f); val bottom = chipY - dp(34f)
+        val diameter = min(width * .8f, bottom - top); val cx = width / 2f; val cy = (top + bottom) / 2
+        circle.rewind(); circle.addRoundRect(cx - diameter / 2, cy - diameter / 2, cx + diameter / 2, cy + diameter / 2, diameter * shape / 100f, diameter * shape / 100f, android.graphics.Path.Direction.CW)
+        c.save(); c.clipPath(circle)
+        val side = diameter / (1f - value / 100f)
+        if (frame != null) c.drawBitmap(frame, null, RectF(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2), p)
+        else { p.color = Color.rgb(232, 236, 244); c.drawRect(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2, p) }
+        c.restore()
+        // The shapes.
+        for (i in shapes.indices) {
+            val half = dp(17f); val x = chipX(i); val picked = shapes[i] == shape
+            p.style = if (picked) Paint.Style.FILL else Paint.Style.STROKE; p.strokeWidth = dp(2.5f); p.color = if (picked) accent else Color.rgb(130, 132, 144)
+            c.drawRoundRect(x - half, chipY - half, x + half, chipY + half, half * 2 * shapes[i] / 100f, half * 2 * shapes[i] / 100f, p)
+        }
+        // The slider.
+        p.color = Color.rgb(54, 56, 66); p.style = Paint.Style.STROKE; p.strokeWidth = dp(6f); c.drawLine(trackLeft, trackY, trackRight, trackY, p)
+        val knob = trackLeft + (trackRight - trackLeft) * value / 50f
+        p.color = accent; c.drawLine(trackLeft, trackY, knob, trackY, p); p.style = Paint.Style.FILL
+        c.drawCircle(knob, trackY, dp(13f), p)
+        text.typeface = Typeface.DEFAULT; text.textSize = dp(12f); text.color = Color.rgb(150, 152, 164)
+        text.textAlign = Paint.Align.LEFT; c.drawText(UiText.translate(context, "Cut less"), trackLeft - dp(8f), trackY + dp(34f), text)
+        text.textAlign = Paint.Align.RIGHT; c.drawText(UiText.translate(context, "Cut more"), trackRight + dp(8f), trackY + dp(34f), text); text.textAlign = Paint.Align.CENTER
+        text.color = Color.WHITE; c.drawText("$value%", width / 2f, trackY + dp(34f), text); text.color = Color.rgb(150, 152, 164)
+        if (!pale) c.drawText(UiText.translate(context, "Your avatar sits on black, so nothing is cut"), width / 2f, height - dp(12f), text)
+    }
+    private var dragging = false
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> dragging = abs(e.y - trackY) < dp(30f)
+            MotionEvent.ACTION_UP -> if (!dragging) {
+                if (e.x < dp(80f) && e.y < dp(80f)) { onDone(); return true }
+                if (abs(e.y - chipY) < dp(30f)) for (i in shapes.indices) if (abs(e.x - chipX(i)) < dp(29f) && shapes[i] != shape) {
+                    shape = shapes[i]; performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); onChange(shape, value); invalidate()
+                }
+            }
+        }
+        if (dragging) {
+            parent?.requestDisallowInterceptTouchEvent(true)
+            val next = (((e.x - trackLeft) / (trackRight - trackLeft)).coerceIn(0f, 1f) * 50).toInt()
+            if (next != value) { value = next; onChange(shape, next); invalidate() }
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) dragging = false
         }
         return true
     }

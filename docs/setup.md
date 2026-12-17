@@ -76,14 +76,38 @@ To remove the key map: turn on **Rooted debugging**, run `adb root`, delete `/da
 | Input | Result |
 |---|---|
 | Hold side button, speak, release | Sends the recording to Muse. |
-| Tap side button | Turns the screen off and locks. Tap again to wake. In another app: back. |
+| Tap side button | Turns the screen off and locks, after a wait of 0.4 seconds. Tap again to wake. In another app: back. |
+| Double press side button | Starts a live call with Muse in simple mode (default; change under **Settings > Device > Side button**). |
+| Tap side button during a call | Ends the call. |
 | Hold side button and turn the wheel | Volume. |
 | Tap or stroke the avatar | The avatar reacts. |
-| Swipe up from the bottom edge | Opens the tray: camera, voice notes, conversation, games, settings. |
+| Swipe up from the bottom edge | Opens the tray: camera, voice notes, conversation, Spaces, games, settings. **Settings > Display > Tray buttons** chooses which show and in what order. |
 | Swipe left from the avatar | Opens the Today page: local weather and calendar cards, then the briefing Muse wrote. |
 | Tap the calendar card | Opens today's agenda. Choose **Allow calendar access** the first time. |
 | Share text from another app | Opens Muse with the text in the composer, ready to send. |
 | Turn the R1 upside down | The avatar tumbles and the screen rotates. |
+
+## Spaces
+
+A Space is a small app that Muse builds on request. Ask by voice, for example "Build me a space: a dice roller with sound."
+
+| Action | Result |
+|---|---|
+| Muse finishes a Space | Its card appears in the conversation: preview picture, name and **Open**. |
+| Tap **Open** | The Space runs full screen. The round button closes it. |
+| Tap **Spaces** in the tray | Lists the Spaces the R1 knows: those built while it was connected and those in the recent conversation. |
+| Hold a row in the list, then tap it | Removes the Space from the list and deletes the R1's copy. The Space stays in Muse. |
+
+The R1 keeps a copy of each Space it has opened, so a kept Space opens without a connection to Muse.
+
+## Phone Link
+
+The phone link lets the R1 reach Muse through the Muse phone app over Bluetooth when the R1 has no Wi-Fi or mobile data. It is experimental and off by default. Open **Settings > Muse > Phone link** to set it up. Setting it up replaces the R1's pairing: the R1 gets a new token and keeps its own connection to Muse.
+
+- Android and iPhone are supported with the Muse phone app. iPhone needs a fixed Bluetooth address on the R1: see [Persistent Public BLE Address](ble-public-address.md).
+- Live calls need the R1's own Wi-Fi or mobile connection; they do not run over the phone link.
+- One phone holds the phone link at a time. A second phone ends the first one's link.
+- While the phone link is on, the R1 holds a partial wake lock so the link stays up with the screen off.
 
 ## Optional Settings
 
@@ -98,7 +122,10 @@ To remove the key map: turn on **Rooted debugging**, run `adb root`, delete `/da
 - Tested with one avatar. Other avatar shapes are untested in the tumble animation.
 - Weather, score and briefing cards appear only when Muse calls the matching device command. If the reply is text only, ask Muse to "show it on my Rabbit".
 - Score cards show team initials. Muse does not send logos.
-- No talking-mouth animation. Muse does not provide those clips to gadgets.
+- No talking-mouth animation outside a live call. Muse does not provide those clips to gadgets.
+- Live calls are experimental, half duplex (the microphone sends silence while Muse speaks), end after 45 seconds of silence or five minutes, and need UDP to Meta's media server.
+- Live calls do not run over the phone link.
+- Phone link needs the Muse phone app running and connected to Muse. A photo question takes longer over the phone link.
 - The release build is debuggable, which the USB token import requires. A person with the unlocked device and an authorised cable can read app data.
 
 ## Troubleshooting

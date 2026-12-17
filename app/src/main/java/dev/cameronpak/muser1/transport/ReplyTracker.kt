@@ -18,6 +18,23 @@ internal class ReplyTracker(
     var onOutside: (id: String, text: String, parent: String, messageSeq: Long) -> Unit = { _, _, _, _ -> }
     /** Ownership metadata for outside messages, when the caller uses [OutsideRouting]. */
     var onOutsideCandidate: ((id: String, text: String, candidate: OutsideRouting.Candidate) -> Unit)? = null
+    /** Something the owner said on a live call, transcribed by Muse from a message.user event. */
+    var onCallUser: (id: String, text: String) -> Unit = { _, _ -> }
+    /** Whether the gadget is on a live call of its own (or was a moment ago). */
+    var onCall: () -> Boolean = { false }
+    private val ownIds = LinkedHashSet<String>()
+    private val callLines = object : LinkedHashMap<String, String>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 64
+    }
+    private fun callLine(payload: JSONObject) {
+        if (!onCall()) return
+        // A voice note of the gadget's own is on its way and its id is not known yet: it has its own path.
+        if (active && !acked) return
+        val id = payload.optString("message_id").ifBlank { payload.optString("id") }
+        if (id.isBlank() || id in ownIds || id in ownUserIds || id in userIds || payload.opt("display_text_ready") == false) return
+        val text = transcriptionText(payload) ?: return
+        if (callLines.put(id, text) != text) onCallUser(id, text)
+    }
     /** Every user question on this account's stream, with its message id and chat sequence. The
      *  caller compares these with its own acknowledged ids to spot questions asked elsewhere. */
     var onUserMessage: (id: String, seq: Long) -> Unit = { _, _ -> }
@@ -26,6 +43,11 @@ internal class ReplyTracker(
     var log: (String) -> Unit = {}
     /** True when the id belongs to a message this gadget sent or a reply to it. */
     fun isOwn(id: String): Boolean = id in userIds || id in messageIds || id in ownUserIds || id in ownMessageIds
+    /** True when the id points to a turn that ended before the one now in progress. */
+    fun isFromPreviousTurn(id: String): Boolean =
+        id.isNotBlank() && id !in userIds && id !in messageIds && (id in ownUserIds || id in ownMessageIds)
+    /** An acknowledged user turn's id, so the caller can keep it across app restarts. */
+    var onOwnTurnAcked: (String) -> Unit = {}
     /** Seeds acknowledged user message IDs across reconnects. */
     fun seedOwnUserIds(ids: Collection<String>) {
         ids.filter { it.isNotBlank() }.forEach { remember(ownUserIds, it) }
@@ -70,6 +92,7 @@ internal class ReplyTracker(
      */
     var onExtra: (kind: String, data: JSONObject) -> Unit = { _, _ -> }
     private val cardsSeen = mutableSetOf<String>()
+    private val spaceSlug = Regex("[a-z0-9][a-z0-9-]{0,63}")
     private fun clean(text: String?) = text.orEmpty().replace(Regex("[\u2066-\u2069]"), "").let { if (it == "null") "" else it }.trim()
     /** Test aid: show a stored message's cards again. */
     fun replayCards(payload: JSONObject, suffix: String) = cards(payload, suffix)
@@ -82,6 +105,16 @@ internal class ReplyTracker(
             val id = widget.optString("widget_id").ifBlank { widget.optString("id") }
             if (id.isBlank() || !cardsSeen.add(id + suffix)) continue
             val data = node(widget.opt("data"))
+            // A Space (a small web app Muse built): name, preview picture and the folder it lives in.
+            if (kind == "space_build_completed") {
+                val slug = clean(data?.optString("space_slug")).ifBlank { clean(data?.optString("slug")) }
+                if (spaceSlug.matches(slug) && data?.optString("construction_status") != "failed") {
+                    onExtra("space", JSONObject().put("id", id + suffix).put("slug", slug)
+                        .put("name", clean(data?.optString("display_name")).ifBlank { clean(data?.optString("name")) }.ifBlank { slug })
+                        .put("preview", data?.optJSONObject("preview_image")?.optString("preview_card_url").orEmpty()))
+                    continue
+                }
+            }
             val hotels = data?.optJSONArray("hotels")
             val text = if (kind == "hotel_results" && hotels != null && hotels.length() > 0) {
                 val trip = data.optJSONObject("trip")
@@ -104,6 +137,16 @@ internal class ReplyTracker(
                     rows.put(JSONObject().put("name", clean(h.optString("name"))).put("room", clean(h.optString("room_name")))
                         .put("price", clean(price?.optString("amount")).let { a -> if (a.isBlank()) "" else (if (price?.optString("currency") == "USD") "$" else clean(price?.optString("currency")) + " ") + a + " total" })
                         .put("image", clean(h.optJSONObject("image")?.optString("url")))) } }) else null
+            // A card of a kind this app cannot draw, with no text to stand in for it, used to vanish without a trace.
+            // Its kind is counted, and its field names noted (never what they hold), so it can be drawn one day.
+            // Not when stored cards are shown again, and not for a Space that failed to build, which is left out on purpose.
+            if (text.isBlank() && suffix.isEmpty() && kind != "space_build_completed") {
+                val safe = { name: String, most: Int -> name.filter { it.isLetterOrDigit() || it in "._-" }.take(most) }
+                val named = safe(kind, 60).ifBlank { "unnamed" }
+                val fields = data?.keys()?.asSequence()?.map { safe(it, 40) }?.filter { it.isNotBlank() }?.take(30)?.toList().orEmpty()
+                onExtra("ignored", JSONObject().put("id", id).put("kind", named))
+                log("card ignored: kind=$named fields=" + fields.joinToString(","))
+            }
             if (text.isNotBlank()) onExtra("card", JSONObject().put("id", id + suffix).put("text", text).also { if (rich != null) it.put("hotels", rich) })
         }
     }
@@ -209,6 +252,10 @@ internal class ReplyTracker(
         if (!(event == "delta.message_done" || (event == "message.assistant" && payload.opt("display_text_ready") != false))) return
         val id = payload.optString("message_id").ifBlank { json.optString("message_id") }.ifBlank { payload.optString("id") }
         if (id.isBlank() || id in finished || id in messageIds || id in outsideSeen) return
+        // A live done with no text yet is not the last word: wait for the stored message instead of
+        // consuming the id, so its text and provenance are not lost.
+        val text = replyText(payload)
+        if (event == "delta.message_done" && text.isBlank()) return
 
         val parent = parentId(payload)
         val proactiveParent = proactiveParentId(payload, id)
@@ -266,7 +313,6 @@ internal class ReplyTracker(
         }
 
         val allowExtras = !explicitlyForeign && (positiveOwn || ourDeviceId.isBlank())
-        val text = replyText(payload)
         if (allowExtras) {
             cards(payload)
             options(payload, id)
@@ -302,6 +348,8 @@ internal class ReplyTracker(
         userMessageId?.let {
             userIds.add(it)
             remember(ownUserIds, it)
+            remember(ownIds, it, 32)
+            onOwnTurnAcked(it)
         }
         val hasFallbackParent = payload.optString("reply_to_message_id").isNotBlank()
         if (userIds.isEmpty() && !hasFallbackParent) throw ProtocolException("missing turn acknowledgement")
@@ -323,9 +371,12 @@ internal class ReplyTracker(
         lastSeq = maxOf(seq, lastSeq)
         if (json.optString("event") == "agent.status") json.optJSONObject("payload")?.optString("activity_code")?.takeIf { it.isNotBlank() }?.let(onActivity)
         if (json.optString("event") == "agent.status") json.optJSONObject("payload")?.let { p ->
-            val doing = clean(p.optString("activity_detail")).ifBlank { clean(p.optString("activity_text")) }
+            // Muse's filler labels ("Companion task", "<name> is working") say nothing the avatar does not already show.
+            val doing = clean(p.optString("activity_detail")).ifBlank { clean(p.optString("activity_text")) }.let { if (FILLER.matches(it)) "" else it }
             onExtra("status", JSONObject().put("text", if (p.optString("activity_code") == "working") doing else ""))
         }
+        Unhandled.event(json.optString("event"))
+        if (json.optString("event") == "message.user") json.optJSONObject("payload")?.let { callLine(it) }
         // Debug output: the shape of each event (names, lengths, id tails), never its content.
         json.optJSONObject("payload").let { p ->
             if (p != null) captureMetadata(json, p)
@@ -517,3 +568,6 @@ internal fun userTranscript(history: JSONObject, messageId: String): String? {
 private fun transcriptionText(payload: JSONObject): String? =
     (payload.opt("display_text") as? String)?.substringBefore("\n[file:")?.trim()
         ?.takeIf { it.isNotBlank() && it != "[Voice note]" }
+
+/** Activity labels that carry no information and are not shown. */
+private val FILLER = Regex("(?i)^\\s*(companion task|working|.*\\bis working)\\W*$")

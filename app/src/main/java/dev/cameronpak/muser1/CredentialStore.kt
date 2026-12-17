@@ -101,8 +101,47 @@ class CredentialStore(private val context: Context) {
         return DeviceCredentials(j.getString("device_id"), j.getString("access_token"), j.getString("refresh_token"),
             j.getString("api_url_v2"), j.getString("noise_host"))
     }
-    @Synchronized fun save(value: DeviceCredentials) {
-        write(read().put("device", JSONObject().put("device_id", value.deviceId).put("access_token", value.accessToken)
-            .put("refresh_token", value.refreshToken).put("api_url_v2", value.apiUrlV2).put("noise_host", value.noiseHost)))
+    /** Forget the pairing. The SDK token stays, so the owner can pair again from the phone. */
+    @Synchronized fun forgetDevice() { write(read().apply { remove("device"); remove("gadget_key") }) }
+    /** The Bluetooth gadget link's proof key, made at setup from the token the phone handed over. Never logged. */
+    @Synchronized fun gadgetKey(): ByteArray? {
+        val root = read()
+        root.optString("gadget_key").takeIf { it.length == 64 }?.let { hex ->
+            return try {
+                hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val legacyBase64 = root.optJSONObject("device")?.optString("proof_key")?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return try {
+            java.util.Base64.getUrlDecoder().decode(legacyBase64)
+        } catch (_: Exception) {
+            null
+        }
     }
+
+    @Synchronized fun saveGadgetKey(value: ByteArray) { write(read().put("gadget_key", value.joinToString("") { "%02x".format(it) })) }
+
+    @Synchronized fun saveGadget(value: DeviceCredentials, proofKey: ByteArray, tokenOnly: Boolean) {
+        val device = deviceRecord(value).put("wifi_skipped", tokenOnly)
+        val hexKey = proofKey.joinToString("") { "%02x".format(it) }
+        write(read().put("device", device).put("gadget_key", hexKey))
+    }
+
+    @Synchronized fun tokenOnlyPaired(): Boolean = read().optJSONObject("device")?.optBoolean("wifi_skipped") == true
+
+    @Synchronized fun save(value: DeviceCredentials) {
+        val root = read()
+        val device = deviceRecord(value)
+        if (root.optJSONObject("device")?.optBoolean("wifi_skipped") == true) {
+            device.put("wifi_skipped", true)
+        }
+        write(root.put("device", device))
+    }
+
+    private fun deviceRecord(value: DeviceCredentials) = JSONObject().put("device_id", value.deviceId)
+        .put("access_token", value.accessToken).put("refresh_token", value.refreshToken)
+        .put("api_url_v2", value.apiUrlV2).put("noise_host", value.noiseHost)
 }

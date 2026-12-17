@@ -16,6 +16,9 @@ import android.view.View
 
 /** Read-only status. It never reads or stores SSIDs, phone numbers or SIM ids. */
 internal class NetworkStatusView(context: Context): View(context) {
+    companion object { /** Set by the main screen: true while Muse is reached through the phone link. */
+        @Volatile var viaPhone: (() -> Boolean)? = null
+    }
     private val handler=Handler(Looper.getMainLooper())
     private val ink=Paint(Paint.ANTI_ALIAS_FLAG)
     private var label="—"
@@ -33,6 +36,8 @@ internal class NetworkStatusView(context: Context): View(context) {
         val caps=runCatching{cm.getNetworkCapabilities(cm.activeNetwork)}.getOrNull()
         wifi=false;level=null;online=caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true
         label=when {
+            // No network of its own, but the owner's phone is carrying the link to Muse over Bluetooth.
+            caps==null && viaPhone?.invoke()==true -> { online=true; "Phone" }
             caps==null -> UiText.text(context,"연결 없음","未接続","Offline")
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {

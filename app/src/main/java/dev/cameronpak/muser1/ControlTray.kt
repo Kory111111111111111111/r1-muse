@@ -92,6 +92,9 @@ internal object TrayStatus {
  * (battery, clock, Wi-Fi) and a row of accent-coloured square buttons.
  */
 internal class ControlTray(context: Context) : View(context) {
+    companion object { /** 0 no link to Muse, 1 this r1's own network, 2 through the owner's phone. Set by the main screen. */
+        @Volatile var linkKind: (() -> Int)? = null
+    }
     class Item(val icon: String, val action: () -> Unit)
 
     var items: List<Item> = emptyList()
@@ -215,6 +218,15 @@ internal class ControlTray(context: Context) : View(context) {
                 shape.rewind(); shape.moveTo(cx - 6 * u, cy + 6 * u); shape.lineTo(cx - 8 * u, cy + 12 * u); shape.lineTo(cx, cy + 6 * u)
                 canvas.drawPath(shape, ink)
             }
+            "spaces" -> {
+                val edge = 13f * u
+                val inset = 3f * u
+                val corner = 2f * u
+                canvas.drawRoundRect(cx - edge, cy - edge, cx - inset, cy - inset, corner, corner, ink)
+                canvas.drawRoundRect(cx + inset, cy - edge, cx + edge, cy - inset, corner, corner, ink)
+                canvas.drawRoundRect(cx - edge, cy + inset, cx - inset, cy + edge, corner, corner, ink)
+                canvas.drawRoundRect(cx + inset, cy + inset, cx + edge, cy + edge, corner, corner, ink)
+            }
             "toys" -> {
                 repeat(3) { lobe ->
                     val a = (lobe * 120.0 - 90.0) * PI / 180.0
@@ -292,24 +304,31 @@ internal class ControlTray(context: Context) : View(context) {
         }
         ink.alpha = alpha
         canvas.drawRoundRect(bx + dp(2.5f), by + dp(2.5f), bx + dp(2.5f) + dp(19f) * level / 100f, by + dp(10.5f), dp(1.5f), dp(1.5f), ink)
-        // Network signal, right of the clock.
+        // Network signal, right of the clock: Wi-Fi arcs for this r1's own network, a phone while the owner's
+        // phone carries it.
         ink.style = Paint.Style.STROKE
         val wx = width / 2f + dp(62f); val wy = y - dp(3f)
-        val dimAlpha = (alpha * .30f).toInt().coerceIn(0, 255)
-        for (ring in 1..3) {
+        if ((linkKind?.invoke() ?: 1) == 2) {
+            ink.color = MuseTheme.ink; ink.alpha = alpha
+            canvas.drawRoundRect(wx - dp(5f), wy - dp(12f), wx + dp(5f), wy + dp(4f), dp(2.5f), dp(2.5f), ink)
+            ink.style = Paint.Style.FILL; canvas.drawCircle(wx, wy + dp(1f), dp(1.2f), ink)
+        } else {
+            val dimAlpha = (alpha * .30f).toInt().coerceIn(0, 255)
+            for (ring in 1..3) {
+                ink.color = MuseTheme.ink
+                ink.alpha = if (wifiRings >= ring) alpha else dimAlpha
+                canvas.drawArc(wx - dp(4f) * ring, wy - dp(4f) * ring, wx + dp(4f) * ring, wy + dp(4f) * ring, -135f, 90f, false, ink)
+            }
+            ink.style = Paint.Style.FILL
             ink.color = MuseTheme.ink
-            ink.alpha = if (wifiRings >= ring) alpha else dimAlpha
-            canvas.drawArc(wx - dp(4f) * ring, wy - dp(4f) * ring, wx + dp(4f) * ring, wy + dp(4f) * ring, -135f, 90f, false, ink)
-        }
-        ink.style = Paint.Style.FILL
-        ink.color = MuseTheme.ink
-        ink.alpha = if (wifiRings >= 0) alpha else dimAlpha
-        canvas.drawCircle(wx, wy, dp(1.6f), ink)
-        if (wifiRings < 0) {
-            ink.style = Paint.Style.STROKE
-            ink.color = Color.rgb(242, 92, 84)
-            ink.alpha = alpha
-            canvas.drawLine(wx - dp(8f), wy - dp(11f), wx + dp(8f), wy + dp(1f), ink)
+            ink.alpha = if (wifiRings >= 0) alpha else dimAlpha
+            canvas.drawCircle(wx, wy, dp(1.6f), ink)
+            if (wifiRings < 0) {
+                ink.style = Paint.Style.STROKE
+                ink.color = Color.rgb(242, 92, 84)
+                ink.alpha = alpha
+                canvas.drawLine(wx - dp(8f), wy - dp(11f), wx + dp(8f), wy + dp(1f), ink)
+            }
         }
         ink.color = MuseTheme.ink
         ink.alpha = 255

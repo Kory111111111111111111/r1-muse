@@ -45,5 +45,12 @@ open class MuseDialog(context:Context,theme:Int):Dialog(context,theme) {
 
 /** Both show() paths go through create(), so the window is set here. */
 internal class MuseAlertDialogBuilder(private val owner:Context):AlertDialog.Builder(owner) {
+    // Fixed wording is shown in the owner's language; anything else passes through unchanged.
+    private fun tr(value:CharSequence?)=if(value is String)UiText.translate(owner,value)else value
+    override fun setTitle(title:CharSequence?)=apply{super.setTitle(tr(title))}
+    override fun setMessage(message:CharSequence?)=apply{super.setMessage(tr(message))}
+    override fun setPositiveButton(text:CharSequence?,listener:android.content.DialogInterface.OnClickListener?)=apply{super.setPositiveButton(tr(text),listener)}
+    override fun setNegativeButton(text:CharSequence?,listener:android.content.DialogInterface.OnClickListener?)=apply{super.setNegativeButton(tr(text),listener)}
+    override fun setNeutralButton(text:CharSequence?,listener:android.content.DialogInterface.OnClickListener?)=apply{super.setNeutralButton(tr(text),listener)}
     override fun create():AlertDialog = super.create().also {AppBrightness.apply(owner,it.window)}
 }

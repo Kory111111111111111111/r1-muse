@@ -13,6 +13,10 @@ internal object GadgetCommands {
         "display.show_weather",
         "display.show_score",
         "display.show_card",
+        "display.draw_url",
+        "display.show_animation",
+        "device.health",
+        "camera.capture",
     )
 
     fun isDeviceUi(command: String): Boolean =

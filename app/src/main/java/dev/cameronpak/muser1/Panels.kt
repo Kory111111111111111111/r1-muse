@@ -41,6 +41,7 @@ internal class SettingsRow(
     val kind: RowKind = RowKind.NAV,
     val checked: (() -> Boolean)? = null,
     val swatch: (() -> Int)? = null,
+    val hold: (() -> Unit)? = null,
     val action: () -> Unit,
 )
 
@@ -55,6 +56,8 @@ internal class SettingsPanel(
     private val rows: () -> List<SettingsRow>,
     private val onBack: () -> Unit,
     private val heading: String = "Settings",
+    private val paged: Boolean = false,
+    private val choices: (String) -> SettingsChoice? = { null },
 ) : LinearLayout(context) {
     private val scroller = ScrollView(context).apply {
         isVerticalScrollBarEnabled = false
@@ -62,14 +65,63 @@ internal class SettingsPanel(
     }
     private val list = LinearLayout(context).apply { orientation = VERTICAL }
     private var pendingScrollRestore: android.view.ViewTreeObserver.OnPreDrawListener? = null
+    private var open: String? = null
+    private var typed = ""
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun dpf(value: Float) = value * resources.displayMetrics.density
+    private val headerTitle = TextView(context).apply {
+        textSize = MuseTheme.Type.LABEL_LARGE
+        setTextColor(MuseTheme.ink)
+        setPadding(dp(14), 0, 0, 0)
+        typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
+        letterSpacing = .22f
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val clear = TextView(context).apply {
+        text = "\u2715"; textSize = 15f; setTextColor(MuseTheme.ink); gravity = Gravity.CENTER; visibility = View.GONE
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(MuseTheme.panelHigh) }
+        setOnClickListener {
+            MuseTheme.haptic(this, MuseTheme.Haptic.TAP); field.setText(""); field.clearFocus()
+            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
+        }
+    }
+    private val field: android.widget.EditText = android.widget.EditText(context).apply {
+        setSingleLine(); textSize = MuseTheme.Type.BODY_LARGE; setTextColor(MuseTheme.ink); setHintTextColor(MuseTheme.inkMuted); background = null
+        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH; setPadding(dp(10), 0, 0, 0)
+        setOnEditorActionListener { view, _, _ ->
+            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(view.windowToken, 0); view.clearFocus(); true
+        }
+        addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { val now = s?.toString().orEmpty(); if (now != typed) { typed = now; clear.visibility = if (now.isEmpty()) View.GONE else View.VISIBLE; rebuild() } }
+        })
+    }
+    private val search = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), 0, dp(10), 0)
+        background = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(MuseTheme.panel) }
+        addView(android.widget.ImageView(context).apply { setImageResource(R.drawable.ic_set_search); setColorFilter(MuseTheme.inkMuted) }, LayoutParams(dp(22), dp(22)))
+        addView(field, LayoutParams(0, -1, 1f))
+        addView(clear, LayoutParams(dp(30), dp(30)))
+    }
+    private val swipe = android.view.GestureDetector(context, object : android.view.GestureDetector.SimpleOnGestureListener() {
+        override fun onFling(start: MotionEvent?, end: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+            if (start == null) return false
+            val dx = end.x - start.x; val dy = end.y - start.y
+            if (dx < dp(70) || dx < 2 * abs(dy)) return false
+            MuseTheme.haptic(this@SettingsPanel, MuseTheme.Haptic.TAP); back(); return true
+        }
+    })
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean { swipe.onTouchEvent(event); return super.dispatchTouchEvent(event) }
 
     init {
         orientation = VERTICAL
         setBackgroundColor(MuseTheme.background)
         addView(buildHeader(), LayoutParams(-1, -2))
         addView(View(context).apply { setBackgroundColor(MuseTheme.alpha(MuseTheme.panelStroke, 110)) }, LayoutParams(-1, dp(1).coerceAtLeast(1)))
+        addView(search, LayoutParams(-1, dp(46)).apply { leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(6) })
         scroller.addView(list, FrameLayoutParams(-1, -2))
         addView(scroller, LayoutParams(-1, 0, 1f))
         rebuild()
@@ -92,6 +144,19 @@ internal class SettingsPanel(
     fun applyTheme(value: Int) { if (accent != value) { accent = value; rebuild() } }
     fun scrollToTop() { scroller.scrollTo(0, 0) }
     fun smoothScrollListBy(dy: Int) { scroller.smoothScrollBy(0, dy) }
+    /** Back to the first page with nothing typed: how the page opens each time. */
+    fun start() { open = null; field.setText(""); field.clearFocus(); rebuild() }
+    /** Handles Back inside a page or a search before leaving the settings. */
+    fun handleBack(): Boolean {
+        if (!paged) return false
+        if (open != null) { back(); return true }
+        if (typed.isNotEmpty()) { field.setText(""); return true }
+        return false
+    }
+    private fun back() {
+        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
+        if (paged && open != null) { open = null; rebuild(); scroller.scrollTo(0, 0) } else onBack()
+    }
 
     private fun buildHeader(): View {
         val head = LinearLayout(context).apply {
@@ -121,20 +186,11 @@ internal class SettingsPanel(
             addView(ChevronView(context, left = true, color = MuseTheme.ink), LayoutParams(dp(16), dp(16)))
             setOnClickListener {
                 MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
-                onBack()
+                back()
             }
         }
         head.addView(backBtn, LayoutParams(dp(48), dp(48)))
-        head.addView(TextView(context).apply {
-            text = heading.uppercase()
-            textSize = MuseTheme.Type.LABEL_LARGE
-            setTextColor(MuseTheme.ink)
-            setPadding(dp(14), 0, 0, 0)
-            typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
-            letterSpacing = .22f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }, LayoutParams(0, -2, 1f))
+        head.addView(headerTitle, LayoutParams(0, -2, 1f))
         return head
     }
 
@@ -142,66 +198,29 @@ internal class SettingsPanel(
         val kept = scroller.scrollY
         list.removeAllViews()
         list.setPadding(dp(16), dp(8), dp(16), dp(24))
-
-        val groups = ArrayList<Pair<String, MutableList<SettingsRow>>>()
-        for (row in rows()) {
-            val last = groups.lastOrNull()
-            if (last != null && last.first == row.group) last.second.add(row)
-            else groups.add(row.group to mutableListOf(row))
-        }
-
-        groups.forEachIndexed { groupIndex, (groupName, groupRows) ->
-            if (groupName.isNotBlank()) {
-                val section = LinearLayout(context).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(6), dp(if (groupIndex == 0) 10 else 16), dp(6), dp(7))
-                }
-                section.addView(View(context).apply {
-                    background = GradientDrawable().apply {
-                        cornerRadius = dpf(2f)
-                        setColor(accent)
-                    }
-                }, LayoutParams(dp(5), dp(5)).apply { rightMargin = dp(8) })
-                section.addView(TextView(context).apply {
-                    text = groupName
-                    textSize = MuseTheme.Type.LABEL_SMALL
-                    typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
-                    letterSpacing = .18f
-                    isAllCaps = true
-                    setTextColor(MuseTheme.inkMuted)
-                    isAccessibilityHeading = true
-                })
-                list.addView(section)
+        headerTitle.text = UiText.translate(context, open ?: heading).uppercase()
+        field.hint = UiText.translate(context, "Search settings")
+        search.visibility = if (paged && open == null) View.VISIBLE else View.GONE
+        val all = rows()
+        if (paged && open != null) {
+            addRowsCard(null, SettingsMap.rows(all, open!!), null)
+        } else if (paged && typed.isNotBlank()) {
+            val found = SettingsMap.search(all.map { UiText.translate(context, it.title) to UiText.translate(context, it.value()) }, typed).map { all[it] }
+            if (found.isEmpty()) addEmpty(UiText.translate(context, "No results"))
+            else addRowsCard(null, found, { SettingsMap.page(it) })
+        } else if (paged) {
+            SettingsMap.pages(all).forEach { name ->
+                val pageRows = SettingsMap.rows(all, name)
+                addPageEntry(name, SettingsMap.summary(pageRows.map { UiText.translate(context, it.title) }))
             }
-
-            val cardRadius = dpf(MuseTheme.Shape.EXTRA_LARGE.toFloat())
-            val card = LinearLayout(context).apply {
-                orientation = VERTICAL
-                background = GradientDrawable().apply {
-                    cornerRadius = cardRadius
-                    setColor(MuseTheme.panel)
-                    setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
-                }
-                outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
-                    }
-                }
-                clipToOutline = true
+        } else {
+            val groups = ArrayList<Pair<String, MutableList<SettingsRow>>>()
+            for (row in all) {
+                val last = groups.lastOrNull()
+                if (last != null && last.first == row.group) last.second.add(row)
+                else groups.add(row.group to mutableListOf(row))
             }
-
-            groupRows.forEachIndexed { index, row ->
-                if (index > 0) {
-                    val divider = View(context).apply { setBackgroundColor(MuseTheme.alpha(MuseTheme.panelStroke, 95)) }
-                    card.addView(divider, LayoutParams(-1, dp(1).coerceAtLeast(1)).apply {
-                        leftMargin = dp(if (row.icon.isNotEmpty()) 60 else 16)
-                        rightMargin = dp(14)
-                    })
-                }
-                card.addView(buildRow(row), LayoutParams(-1, -2))
-            }
-
-            list.addView(card, LayoutParams(-1, -2))
+            groups.forEach { (groupName, groupRows) -> addRowsCard(groupName, groupRows, null) }
         }
 
         clearPendingScrollRestore()
@@ -218,10 +237,90 @@ internal class SettingsPanel(
         }
     }
 
-    private fun buildRow(row: SettingsRow): View {
+    private fun newCard(): LinearLayout {
+        val cardRadius = dpf(MuseTheme.Shape.EXTRA_LARGE.toFloat())
+        return LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = cardRadius
+                setColor(MuseTheme.panel)
+                setStroke(dp(1).coerceAtLeast(1), MuseTheme.panelStroke)
+            }
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, cardRadius) }
+            }
+            clipToOutline = true
+        }
+    }
+
+    private fun addEmpty(message: String) {
+        list.addView(TextView(context).apply {
+            text = message; textSize = MuseTheme.Type.BODY_LARGE; setTextColor(MuseTheme.inkMuted); gravity = Gravity.CENTER
+            setPadding(0, dp(28), 0, 0)
+        })
+    }
+
+    private fun addRowsCard(groupName: String?, groupRows: List<SettingsRow>, over: ((SettingsRow) -> String?)?) {
+        if (groupName != null && groupName.isNotBlank()) {
+            val section = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(6), dp(if (list.childCount == 0) 10 else 16), dp(6), dp(7))
+            }
+            section.addView(View(context).apply {
+                background = GradientDrawable().apply { cornerRadius = dpf(2f); setColor(accent) }
+            }, LayoutParams(dp(5), dp(5)).apply { rightMargin = dp(8) })
+            section.addView(TextView(context).apply {
+                text = UiText.translate(context, groupName)
+                textSize = MuseTheme.Type.LABEL_SMALL
+                typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD)
+                letterSpacing = .18f
+                isAllCaps = true
+                setTextColor(MuseTheme.inkMuted)
+                isAccessibilityHeading = true
+            })
+            list.addView(section)
+        }
+        val card = newCard()
+        groupRows.forEachIndexed { index, row ->
+            if (index > 0) {
+                val divider = View(context).apply { setBackgroundColor(MuseTheme.alpha(MuseTheme.panelStroke, 95)) }
+                card.addView(divider, LayoutParams(-1, dp(1).coerceAtLeast(1)).apply {
+                    leftMargin = dp(if (row.icon.isNotEmpty()) 60 else 16); rightMargin = dp(14)
+                })
+            }
+            card.addView(buildRow(row, over?.invoke(row)), LayoutParams(-1, -2))
+        }
+        list.addView(card, LayoutParams(-1, -2).apply { topMargin = if (groupName == null && over == null) dp(8) else 0 })
+    }
+
+    private fun addPageEntry(name: String, summary: String) {
+        val card = newCard()
+        val icon = when (name) { "Voice and sound" -> "voice"; "Display" -> "display"; "Muse" -> "muse"; "Device" -> "device"; "About" -> "about"; else -> "sliders" }
+        val line = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); setPadding(dp(16), dp(10), dp(16), dp(10)); isFocusable = true
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply { setColor(MuseTheme.alpha(MuseTheme.ink, (MuseTheme.State.PRESSED * 255).toInt())) })
+                addState(intArrayOf(), GradientDrawable().apply { setColor(Color.TRANSPARENT) })
+            }
+            setOnClickListener { MuseTheme.haptic(this, MuseTheme.Haptic.TAP); open = name; rebuild(); scroller.scrollTo(0, 0) }
+        }
+        line.addView(SettingsIconView(context, icon, accent, MuseTheme.alpha(accent, 34)), LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(12) })
+        line.addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            addView(TextView(context).apply { text = UiText.translate(context, name); textSize = MuseTheme.Type.BODY_LARGE; typeface = MuseTheme.sans; setTextColor(MuseTheme.ink) })
+            if (summary.isNotBlank()) addView(TextView(context).apply { text = summary; textSize = MuseTheme.Type.LABEL_MEDIUM; setTextColor(MuseTheme.inkMuted); maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0) })
+        }, LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        line.addView(ChevronView(context, left = false, color = MuseTheme.inkMuted), LayoutParams(dp(14), dp(14)))
+        card.addView(line, LayoutParams(-1, -2))
+        list.addView(card, LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    }
+
+    private fun buildRow(row: SettingsRow, over: String? = null): View {
         val valueText = row.value().trim()
         val isToggle = row.kind == RowKind.TOGGLE
         val toggleOn = isToggle && (row.checked?.invoke() ?: valueText.equals("On", ignoreCase = true))
+        val choice = choices(row.title)
+        val hint = SettingsMap.hint(row.title)?.let { UiText.translate(context, it) }
         val line = object : LinearLayout(context) {
             override fun getAccessibilityClassName(): CharSequence =
                 if (isToggle) android.widget.Switch::class.java.name else android.widget.Button::class.java.name
@@ -251,13 +350,24 @@ internal class SettingsPanel(
             }
             setOnClickListener {
                 MuseTheme.haptic(this, if (isToggle) MuseTheme.Haptic.SELECT else MuseTheme.Haptic.TAP)
-                row.action()
-                if (row.kind == RowKind.TOGGLE || row.kind == RowKind.CHOICE) {
-                    post { if (isAttachedToWindow) rebuild() }
+                if (choice != null) {
+                    MuseAlertDialogBuilder(context).setTitle(UiText.translate(context, row.title))
+                        .setSingleChoiceItems(choice.options.map { UiText.translate(context, it) }.toTypedArray(), choice.current()) { dialog, picked ->
+                            choice.pick(picked); dialog.dismiss(); post { if (isAttachedToWindow) rebuild() }
+                        }
+                        .setNegativeButton(UiText.translate(context, "Cancel"), null).show()
                 } else {
-                    postDelayed({ if (isAttachedToWindow) rebuild() }, 180)
+                    row.action()
+                    if (row.kind == RowKind.TOGGLE || row.kind == RowKind.CHOICE) {
+                        post { if (isAttachedToWindow) rebuild() }
+                    } else {
+                        postDelayed({ if (isAttachedToWindow) rebuild() }, 180)
+                    }
                 }
             }
+        }
+        row.hold?.let { hold ->
+            line.setOnLongClickListener { MuseTheme.haptic(line, MuseTheme.Haptic.SELECT); hold(); post { if (isAttachedToWindow) rebuild() }; true }
         }
 
         if (row.icon.isNotEmpty()) {
@@ -269,14 +379,24 @@ internal class SettingsPanel(
             )
         }
 
-        line.addView(TextView(context).apply {
-            text = row.title
+        val words = LinearLayout(context).apply { orientation = VERTICAL }
+        if (over != null) words.addView(TextView(context).apply {
+            text = UiText.translate(context, over).uppercase(); textSize = MuseTheme.Type.LABEL_SMALL; setTextColor(accent)
+            typeface = Typeface.create(MuseTheme.mono, Typeface.BOLD); letterSpacing = .12f; maxLines = 1
+        })
+        words.addView(TextView(context).apply {
+            text = UiText.translate(context, row.title)
             textSize = MuseTheme.Type.BODY_LARGE
             typeface = MuseTheme.sans
             setTextColor(MuseTheme.ink)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-        }, LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        })
+        if (hint != null) words.addView(TextView(context).apply {
+            text = hint; textSize = MuseTheme.Type.LABEL_MEDIUM; setTextColor(MuseTheme.inkMuted)
+            maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0)
+        })
+        line.addView(words, LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
 
         when (row.kind) {
             RowKind.TOGGLE -> {

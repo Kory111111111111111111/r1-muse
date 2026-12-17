@@ -1,4 +1,6 @@
-# Install Android
+# Install LineageOS
+
+The older route. The other route is [Install CipherOS](install-cipheros.md).
 
 Replaces rabbitOS on a Rabbit R1 with LineageOS 21 (Android 14). The procedure is recorded from two installs on two units. It is not verified on other units or firmware versions.
 
@@ -23,6 +25,8 @@ Replaces rabbitOS on a Rabbit R1 with LineageOS 21 (Android 14). The procedure i
 Use [r1_escape](https://github.com/RabbitHoleEscapeR1/r1_escape) and
 [mtkclient](https://github.com/bkerler/mtkclient). Read both projects' current instructions; the procedure
 has changed between firmware versions.
+
+On Linux, follow [Unlock and Back Up on Linux](install-android-linux.md), then continue with step 2.
 
 Observed on a unit running rabbitOS v2.3.1, from macOS, December 2026:
 

@@ -6,3 +6,9 @@ internal object PhotoQuestion {
     var pending: Request? = null
     var last: Request? = null
 }
+
+/** Local addition: one photo Muse asked for with camera.capture. The camera screen fills it in; null means it failed. */
+internal object MuseCapture {
+    @Volatile var waiting: kotlinx.coroutines.CompletableDeferred<ByteArray?>? = null
+    fun finish(jpeg: ByteArray?) { waiting?.complete(jpeg) }
+}

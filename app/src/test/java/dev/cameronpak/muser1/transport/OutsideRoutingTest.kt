@@ -120,4 +120,11 @@ class OutsideRoutingTest {
         assertFalse(speak(requirePositiveOwnership = false, seen = seen, nowMs = 90_999))
         assertTrue(speak(requirePositiveOwnership = false, seen = seen, nowMs = 91_000))
     }
+
+    @Test fun onlyTheCurrentTurnsOwnMessageFinishesIt() {
+        assertTrue(OutsideRouting.joinsCurrentTurn(speak = true, sending = true, previousTurn = false))
+        assertFalse(OutsideRouting.joinsCurrentTurn(speak = true, sending = true, previousTurn = true))
+        assertFalse(OutsideRouting.joinsCurrentTurn(speak = false, sending = true, previousTurn = false))
+        assertFalse(OutsideRouting.joinsCurrentTurn(speak = true, sending = false, previousTurn = false))
+    }
 }

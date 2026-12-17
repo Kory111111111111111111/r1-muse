@@ -89,4 +89,11 @@ object OutsideRouting {
         }
         return !foreignAnswer
     }
+
+    /**
+     * True when an outside message may finish the turn that is open now. A late answer to an older
+     * turn, or one that does not belong to this gadget, stays in its own turn.
+     */
+    fun joinsCurrentTurn(speak: Boolean, sending: Boolean, previousTurn: Boolean): Boolean =
+        speak && sending && !previousTurn
 }

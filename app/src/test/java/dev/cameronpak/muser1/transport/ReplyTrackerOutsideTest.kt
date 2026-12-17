@@ -166,4 +166,52 @@ class ReplyTrackerOutsideTest {
         assertTrue(candidates.single().scheduledDelivery)
         assertFalse(OutsideRouting.shouldSpeak(candidates.single()))
     }
+
+    @Test fun blankStreamedDoneOutsideWaitsForTheStoredMessage() {
+        val delivered = mutableListOf<String>()
+        val tracker = ReplyTracker(onReply = { _, _, _ -> }).apply { ourDeviceId = "r1-node" }
+        tracker.onOutsideCandidate = { id, text, _ -> delivered.add("$id:$text") }
+        tracker.event("""{"type":"event","seq":70,"event":"delta.message_done","payload":{"message_id":"a-blank","chat_context":{"device_id":"r1-node"},"display_text":""}}""")
+        tracker.event("""{"type":"event","seq":71,"event":"message.assistant","payload":{"message_id":"a-blank","chat_event_seq":71,"chat_context":{"device_id":"r1-node"},"display_text":"Real answer"}}""")
+        assertEquals(listOf("a-blank:Real answer"), delivered)
+    }
+
+    @Test fun lateAnswerToAnOlderTurnIsRoutedOutsideAndMarkedAsPrevious() {
+        val outside = mutableListOf<String>()
+        val replies = mutableListOf<String>()
+        val tracker = ReplyTracker(onReply = { id, _, done -> if (done) replies.add(id) }).apply { ourDeviceId = "r1-node" }
+        tracker.onOutsideCandidate = { id, text, candidate ->
+            outside.add("$id:$text:${candidate.ownTurn}:${tracker.isFromPreviousTurn(candidate.parent)}")
+        }
+        tracker.begin()
+        tracker.ack("""{"result":{"message_id":"u-old"}}""")
+        tracker.event("""{"type":"event","seq":80,"event":"message.assistant","payload":{"message_id":"a-old-first","chat_event_seq":80,"chat_context":{"device_id":"r1-node"},"display_text":"One sec."}}""")
+        tracker.finishTurn()
+        tracker.begin()
+        tracker.ack("""{"result":{"message_id":"u-new"}}""")
+        tracker.event("""{"type":"event","seq":81,"event":"delta.message_done","payload":{"message_id":"a-new","reply_to_message_id":"u-new","display_text":"New answer"}}""")
+        tracker.event("""{"type":"event","seq":82,"event":"message.assistant","payload":{"message_id":"a-old-late","chat_event_seq":82,"reply_to_message_id":"u-old","display_text":"Old answer"}}""")
+        assertEquals(listOf("a-old-first", "a-new"), replies)
+        assertEquals(listOf("a-old-late:Old answer:true:true"), outside)
+        assertFalse(tracker.isFromPreviousTurn("u-new"))
+    }
+
+    @Test fun acknowledgementReportsOwnTurnIdForRestarts() {
+        val acked = mutableListOf<String>()
+        val tracker = ReplyTracker(onReply = { _, _, _ -> }).apply { onOwnTurnAcked = { acked.add(it) } }
+        tracker.begin()
+        tracker.ack("""{"result":{"message_id":"u-acked"}}""")
+        assertEquals(listOf("u-acked"), acked)
+        assertTrue(tracker.isOwn("u-acked"))
+    }
+
+    @Test fun seededOwnTurnStaysOwnAcrossReconnect() {
+        val seen = mutableListOf<OutsideRouting.Candidate>()
+        val tracker = ReplyTracker(onReply = { _, _, _ -> }).apply { ourDeviceId = "r1-node" }
+        tracker.seedOwnUserIds(listOf("u-before-restart"))
+        tracker.onOutsideCandidate = { _, _, candidate -> seen.add(candidate) }
+        tracker.event("""{"type":"event","seq":90,"event":"message.assistant","payload":{"message_id":"a-after","proactive_reply_to_message_id":"u-before-restart","chat_event_seq":90,"display_text":"Your delayed answer"}}""")
+        assertTrue(seen.single().ownProactiveParent)
+        assertTrue(OutsideRouting.shouldSpeak(seen.single()))
+    }
 }

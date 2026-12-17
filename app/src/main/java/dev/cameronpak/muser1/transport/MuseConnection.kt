@@ -2,6 +2,7 @@
 package dev.cameronpak.muser1.transport
 
 import dev.cameronpak.muser1.DeviceCredentials
+import dev.cameronpak.muser1.SpaceLookup
 import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -91,7 +92,25 @@ class MuseConnection(
     private val onExtra: (kind: String, data: JSONObject) -> Unit = { _, _ -> },
     private val onClock: (requestId: String, command: String, params: JSONObject) -> Unit = { _, _, _ -> },
     private val onCommand: (requestId: String, command: String, params: JSONObject) -> Unit = onClock,
+    private val onCallUser: (id: String, text: String) -> Unit = { _, _ -> },
+    private val onCall: () -> Boolean = { false },
+    /** Non-null: this session runs through the owner's phone over Bluetooth instead of this r1's own network. */
+    private val tunnel: ((ByteArray) -> Boolean)? = null,
+    /** The largest message the phone takes through the tunnel. */
+    private val tunnelMax: () -> Int = { 0 },
+    private val onOwnTurnAcked: (String) -> Unit = {},
 ) {
+    val viaTunnel get() = tunnel != null
+    // Over the tunnel the control stream is the Muse daemon's, as for the SDK's Bluetooth gadgets.
+    private val controlPath get() = if (tunnel != null) "/link-control" else "/api/gadget/control"
+    private val controlService get() = if (tunnel != null) 0 else GADGET_SERVICE
+    /** One message from Muse through the tunnel. */
+    fun tunnelMessage(message: ByteArray) {
+        try { synchronized(lock) { if (!closed) handle(WireCodec.decodeResponseEnvelope(message)) } }
+        catch (error: Exception) { onDiagnostic("decode_failure_" + error.javaClass.simpleName); fail() }
+    }
+    /** The phone closed the tunnel, or went away. */
+    fun tunnelLost() { if (!closed) { onDiagnostic("tunnel_lost"); fail() } }
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS).build()
@@ -116,14 +135,19 @@ class MuseConnection(
     }
     private fun sendControl(json: JSONObject?) {
         if (controlId == 0L || closed) return
-        sendFrame(ServiceFrame(controlId, BodyChunk(controlMessage(json), false)), GADGET_SERVICE)
+        sendFrame(ServiceFrame(controlId, BodyChunk(controlMessage(json), false)), controlService)
     }
+    /** Send an empty keep-alive on the control stream; false when it is not open. */
+    fun keepAliveNow(): Boolean = try { synchronized(lock) { if (controlId == 0L || closed) false else { sendControl(null); true } } } catch (_: Exception) { false }
     private fun openControl() {
         controlId = ids.getAndIncrement()
         registerId = java.util.UUID.randomUUID().toString()
         controlBuffer.reset()
-        sendFrame(ServiceFrame(controlId, ApplicationRequest("POST", "/api/gadget/control", emptyList(), byteArrayOf(), false)), GADGET_SERVICE)
-        val guideSpec = JSONObject().put("description", "This device's usage guide (Markdown): what it is, its controls and limits.")
+        sendFrame(ServiceFrame(controlId, ApplicationRequest("POST", controlPath, emptyList(), byteArrayOf(), false)), controlService)
+        val guideSpec = JSONObject().put("description",
+            "Read this Rabbit r1's controls, limits, and Space authoring guidance. " +
+                "Use the Space guidance when the current build request came from this Rabbit r1 " +
+                "or the owner explicitly asks for a Space for the Rabbit r1.")
             .put("required", JSONObject()).put("optional", JSONObject())
         val params = JSONObject().put("node_id", refreshDeviceId).put("display_name", "Rabbit r1")
             .put("platform", "android").put("version", dev.cameronpak.muser1.BuildConfig.VERSION_NAME)
@@ -177,6 +201,29 @@ class MuseConnection(
                         .put("items", JSONObject().put("type", "array").put("description", "3 to 5 briefing items, each an object with tag, title, detail, and optional follow_up.")))
                     .put("optional", JSONObject())
                     .put("timeout_ms", 15000))
+                .put(SpaceLookup.COMMAND, JSONObject()
+                    .put("description", "Show published Muse Spaces in the current lookup on this Rabbit r1. " +
+                        "Call only in response to this device's lookup request and use its lookup ID.")
+                    .put("required", JSONObject()
+                        .put("lookup_id", JSONObject().put("type", "string").put("description", "The lookup ID from the request."))
+                        .put("spaces", JSONObject().put("type", "array")
+                            .put("description", "Up to ${SpaceLookup.MAX_RESULTS} objects with string fields slug and name, one per published Space. " +
+                                "Use an empty array when there are no results.")))
+                    .put("optional", JSONObject())
+                    .put("timeout_ms", 10000))
+                .put("display.draw_url", JSONObject()
+                    .put("description", "Show a picture from the web on this device's screen (480 by 640 pixels, portrait). It stays for two minutes, or until a tap or display.show_animation. The device downloads it over its own connection.")
+                    .put("required", JSONObject().put("url", JSONObject().put("type", "string").put("description", "https:// URL of a JPEG, PNG or WebP image on the public internet.")))
+                    .put("timeout_ms", 60000))
+                .put("display.show_animation", JSONObject()
+                    .put("description", "Clear the picture and bring back the avatar.")
+                    .put("timeout_ms", 15000))
+                .put("device.health", JSONObject()
+                    .put("description", "Report device health: battery level (percent), voltage, and whether it is charging or on USB power (each null if not measurable).")
+                    .put("timeout_ms", 15000))
+                .put("camera.capture", JSONObject()
+                    .put("description", "Capture one still JPEG frame from the device camera. The camera opens on the device's screen while it does, and it fails while the device is locked. The frame is returned as base64 only when this command is explicitly invoked.")
+                    .put("timeout_ms", 30000))
                 .put("clock.cancel_all", JSONObject()
                     .put("description", "Stop and remove every alarm and timer on this device.")
                     .put("timeout_ms", 15000))
@@ -257,17 +304,23 @@ class MuseConnection(
                 else onShowImage(id, path, (params?.optLong("duration_ms", 8000) ?: 8000).coerceIn(1000, 60000))
                 return
             }
-            if (command == "app.api" || command == "device.guide" || command.startsWith("app.") || command.startsWith("files.") ||
-                command == "device.status" || command.startsWith("clock.") || command in setOf("display.show_weather", "display.show_score", "display.show_card", "display.show_briefing")) {
+            if (command == "app.api" || command == "device.guide" || command == SpaceLookup.COMMAND ||
+                command.startsWith("app.") || command.startsWith("files.") ||
+                command == "device.status" || command == "device.health" || command == "camera.capture" ||
+                command == "display.draw_url" || command == "display.show_animation" ||
+                command.startsWith("clock.") || command in setOf("display.show_weather", "display.show_score", "display.show_card", "display.show_briefing")) {
                 onCommand(id, command, message.optJSONObject("params") ?: JSONObject()); return
             }
-            note("gadget invoke unmatched: len=" + command.length)
+            Unhandled.command(command)
             result.put("ok", false).put("error", "unknown command")
             sendControl(result)
-        } else if (event.isNotBlank()) note("gadget event: " + event.filter { it.isLetterOrDigit() || it in "._-" }.take(60))
+        } else if (event.isNotBlank()) { Unhandled.event(event); note("gadget event: " + event.filter { it.isLetterOrDigit() || it in "._-" }.take(60)) }
     }
     @Volatile var pairingRejected = false
         private set
+    /** The owner's phone swapped the token pair over the phone link. Use the new pair from here on. */
+    fun adopt(access: String, refresh: String) { synchronized(lock) {
+        credentials = DeviceCredentials(credentials.deviceId, access, refresh, credentials.apiUrlV2, credentials.noiseHost) } }
     private val ids = AtomicLong(1)
     private val lock = Any()
     private val streams = mutableMapOf<Long, Stream>()
@@ -279,6 +332,8 @@ class MuseConnection(
     private var closed = false
     private val replies = ReplyTracker(onUserTranscript, onReply).also {
         it.ourDeviceId = refreshDeviceId
+        it.onCallUser = onCallUser
+        it.onCall = onCall
         it.onOutside = onOutside
         it.onOutsideCandidate = onOutsideCandidate
         it.onUserMessage = onUserMessage
@@ -287,12 +342,15 @@ class MuseConnection(
         it.onActivity = onActivity
         it.onImages = onImages
         it.onExtra = onExtra
+        it.onOwnTurnAcked = onOwnTurnAcked
         it.log = { line -> note(line) }
     }
     /** True when the id belongs to a message this gadget sent or a reply within its own turns. */
     fun isOwnTurnMessage(id: String): Boolean = replies.isOwn(id)
     /** Closes the turn window when the reply finishes, so later foreign messages go to outside(). */
     fun finishTurn() { synchronized(lock) { replies.finishTurn() } }
+    /** True when an id refers to a turn before the one now being sent. */
+    fun isFromPreviousTurn(id: String): Boolean = synchronized(lock) { replies.isFromPreviousTurn(id) }
     /** Seeds acknowledged R1 user message IDs across reconnects, so follow-ups keep their owner. */
     fun seedOwnUserIds(ids: Collection<String>) { synchronized(lock) { replies.seedOwnUserIds(ids) } }
     private var transcriptAfterSeq = 0L
@@ -310,6 +368,20 @@ class MuseConnection(
     }
 
     suspend fun connect() {
+        if (tunnel != null) {
+            onStatus("Connecting"); onDiagnostic("tunnel_start")
+            try {
+                synchronized(lock) {
+                    check(!closed)
+                    subscription = start("POST", "/chat/subscribe", listOf(Header("content-type", "application/json"),
+                        Header("accept", "application/x-ndjson")), ready, "{}".toByteArray())
+                    try { openControl() } catch (_: Exception) { closeControl("gadget_register_failed") }
+                }
+                withTimeout(30_000) { ready.await() }
+                onDiagnostic("ready"); onStatus("Connected")
+            } catch (error: Exception) { onDiagnostic("connect_failure_" + error.javaClass.simpleName); close(); throw IllegalStateException("Muse connection failed", error) }
+            return
+        }
         onStatus("Connecting");onDiagnostic("account_start")
         try {
             // The saved access token is tried first. Restarting the app or opening the UI does
@@ -394,6 +466,24 @@ class MuseConnection(
             shape(row, 0).chunked(3500).forEach { note("shape $i: $it") } }
     }
 
+    /** The Spaces built in recent account history, newest first, as slug to name. */
+    suspend fun spaces(limit: Int): List<Pair<String, String>> {
+        val rows = readHistory(null, limit).optJSONObject("result")?.optJSONArray("chat_events") ?: return emptyList()
+        val found = LinkedHashMap<String, String>()
+        for (i in 0 until rows.length()) { val row = rows.optJSONObject(i) ?: continue
+            if (row.optString("event_name") != "message.assistant") continue
+            val widgets = row.optJSONObject("payload")?.optJSONArray("widgets") ?: continue
+            for (j in 0 until widgets.length()) { val widget = widgets.optJSONObject(j) ?: continue
+                if (widget.optString("kind") != "space_build_completed") continue
+                val data = widget.optJSONObject("data") ?: runCatching { JSONObject(widget.optString("data")) }.getOrNull() ?: continue
+                if (data.optString("construction_status") == "failed") continue
+                val slug = data.optString("space_slug").ifBlank { data.optString("slug") }
+                if (!Regex("[a-z0-9][a-z0-9-]{0,63}").matches(slug)) continue
+                found.putIfAbsent(slug, data.optString("display_name").ifBlank { data.optString("name") }.ifBlank { slug })
+            } }
+        return found.toList()
+    }
+
     /** Test aid: replay the cards of recent stored messages. */
     suspend fun replayCards(limit: Int) {
         val rows = readHistory(null, limit).optJSONObject("result")?.optJSONArray("chat_events") ?: return
@@ -459,7 +549,7 @@ class MuseConnection(
         val completed = CompletableDeferred<Unit>()
         val id: Long
         synchronized(lock) {
-            check(!closed && noise != null && subscription != 0L && ready.isCompleted && !ready.isCancelled)
+            check(!closed && (noise != null || tunnel != null) && subscription != 0L && ready.isCompleted && !ready.isCancelled)
             transcriptAfterSeq = afterSeq ?: replies.lastSeq
             replies.begin()
             id = start("POST", "/chat/stream", listOf(Header("content-type", "application/json")), completed, end = false)
@@ -619,9 +709,36 @@ class MuseConnection(
     }
 
     private fun sendFrame(frame: ServiceFrame, service: Int = 0) {
+        val through = tunnel
+        if (through != null) {
+            // The phone takes messages of a limited size, so a large body goes as a request and then body chunks.
+            val piece = (tunnelMax() - 2048).coerceIn(1024, 48_000)
+            val value = frame.value
+            val body = when (value) { is ApplicationRequest -> value.body; is BodyChunk -> value.data; else -> ByteArray(0) }
+            val end = when (value) { is ApplicationRequest -> value.end; is BodyChunk -> value.end; else -> true }
+            if (body.size <= piece) { check(through(WireCodec.requestEnvelope(frame, service))) { "Tunnel closed" }; return }
+            var at = 0
+            while (at < body.size) {
+                val part = body.copyOfRange(at, minOf(body.size, at + piece)); val last = at + part.size >= body.size
+                val next = if (at == 0 && value is ApplicationRequest) ApplicationRequest(value.verb, value.path, value.headers, part, false)
+                    else BodyChunk(part, last && end)
+                check(through(WireCodec.requestEnvelope(ServiceFrame(frame.streamId, next), service))) { "Tunnel closed" }
+                at += part.size
+            }
+            return
+        }
         val cipher = noise ?: error("Not connected")
         cipher.encrypt(WireCodec.requestEnvelope(frame, service)).forEach { check(ws?.send(ByteString.of(*it)) == true) }
     }
+
+    /** The SDK's voice connection to this Muse, opened and ready for one call; null if it cannot be had. */
+    internal suspend fun voiceLink(): VoiceLink? {
+        if (tunnel != null) return null     // a live call needs this r1's own network
+        val vm = fetchVm(credentials.accessToken) ?: return null
+        val link = VoiceLink(client, vm.id, vm.token) { note(it) }
+        return try { link.open(); link } catch (_: Exception) { link.close(); null }
+    }
+    internal val deviceId get() = refreshDeviceId
 
     /** GET on the paired Muse's Gadget API (identity, avatar files), as the firmware's avatar sync does. */
     internal suspend fun gadgetGet(path: String, headers: List<Header> = emptyList(), limit: Int = 16 * 1024 * 1024,
@@ -707,7 +824,7 @@ class MuseConnection(
         var id = 0L
         try {
             synchronized(lock) {
-                check(!closed && noise != null) { "Not connected" }
+                check(!closed && (noise != null || tunnel != null)) { "Not connected" }
                 id = ids.getAndIncrement()
                 streams[id] = Stream(path, null, limit, result)
                 sendFrame(ServiceFrame(id, ApplicationRequest("GET", path, headers, byteArrayOf(), true)), service)

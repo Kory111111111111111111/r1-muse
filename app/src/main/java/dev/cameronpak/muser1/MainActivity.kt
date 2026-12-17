@@ -56,7 +56,7 @@ class MainActivity : MuseActivity() {
     private val replyStreams = mutableMapOf<String, ReplySpeechStream>()
     private val waitingVoiceEnabled get() = getSharedPreferences("reply_options", MODE_PRIVATE).getBoolean("waiting_voice", true)
     private fun displaySpeechLanguage() = when (UiText.language(this)) {
-        DisplayLanguage.KO -> "ko"; DisplayLanguage.JA -> "ja"; DisplayLanguage.EN -> "en"
+        DisplayLanguage.KO -> "ko"; DisplayLanguage.JA -> "ja"; DisplayLanguage.EN -> "en"; DisplayLanguage.IT -> "it"
     }
     private fun replyLanguage() = if (activeLanguageMode.interpreting) activeLanguageMode.target.code!!
         else if (funModes.mode == "practice") funModes.language.code!! else displaySpeechLanguage() // was always Korean upstream
@@ -65,6 +65,7 @@ class MainActivity : MuseActivity() {
     }
     private fun clearReplyWaiting() { waitingJob?.cancel(); waitingJob = null }
     private fun startReplyWaiting() {
+        lastOwnTurnAt = android.os.SystemClock.elapsedRealtime()
         if (!sending || replyStarted) return
         clearReplyWaiting()
         waitingStarted = android.os.SystemClock.elapsedRealtime(); waitingVoiceAttempted = false
@@ -85,6 +86,9 @@ class MainActivity : MuseActivity() {
     }
     private var pairingRequested = false
     private var repairPairingRequested = false
+    private var pairWhenSeen = false
+    private var pairingRefused = false
+    private var freshTokenWaiting = false
     private var pairingWindow: Job? = null
     private var pairingWindowsLeft = 0 // A lapsed window reopens instead of dying.
     private var doctorKeymapTested = false // The Setup check's side-button probe ran this session.
@@ -105,7 +109,9 @@ class MainActivity : MuseActivity() {
     private lateinit var settingsButton: android.widget.ImageButton
     private var settingsDialog:MuseSettingsDialog?=null
     private var returnToSettings=false
-    private var quietMode = false
+    private var voiceMode = 0 // 0 = all replies, 1 = own replies only (unprompted muted), 2 = silent
+    private val quietMode get() = voiceMode == 2
+    private val unpromptedMuted get() = voiceMode != 0
     private var replySpeechStopped=false
     private var stopControlVisible=false
     private val playbackControls=object:Runnable {
@@ -150,8 +156,27 @@ class MainActivity : MuseActivity() {
     private var asleepLink = false
     private var sleepRequested = false
     private var sleepLock: android.os.PowerManager.WakeLock? = null
+    /** Wakes the sleeping device now and then to look after the link to Muse: see SleepLink. */
+    private val beatAlarm = android.app.AlarmManager.OnAlarmListener { beat() }
+    private fun scheduleBeat() {
+        val alarms = getSystemService(android.app.AlarmManager::class.java)
+        val at = android.os.SystemClock.elapsedRealtime() + SleepLink.BEAT_MS
+        // Without leave for exact alarms Android may run it a little late, which the margin in BEAT_MS allows for.
+        if (LocalClock.exact(this)) alarms.setExact(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, "muser1:beat", beatAlarm, null)
+        else alarms.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, "muser1:beat", beatAlarm, null)
+    }
+    private fun cancelBeat() { getSystemService(android.app.AlarmManager::class.java).cancel(beatAlarm) }
+    private fun beat() {
+        if (!asleepLink) return
+        val step = SleepLink.beat(connected, connection != null)
+        // Only this long: the device goes back to sleep by itself, whatever becomes of the link.
+        sleepLock?.acquire(step.awakeMs)
+        if (step.keepAlive) connection?.keepAliveNow()
+        if (step.reconnect) { reconnectJob?.cancel(); reconnectJob = null; connect() }
+        scheduleBeat()
+    }
     private val linkWanted get() = foreground === this || asleepLink
-    private val busy get() = recording || sending || museBusy || speech.hasPlayback
+    private val busy get() = recording || sending || museBusy || speech.hasPlayback || inCall
     private fun setBrightness(level: Float) { window.attributes = window.attributes.apply { screenBrightness = level } }
     internal fun stayAwake() {
         if (!simpleMode) return
@@ -269,7 +294,7 @@ class MainActivity : MuseActivity() {
         controls=MuseAlertDialogBuilder(this).setTitle(funText("카메라 보물찾기","カメラ宝探し","Camera treasure hunt"))
             .setMessage(huntLabel()+"\n\n"+funText("주변의 물건을 찍어 Muse에게 확인받으세요. 사진 전송 전 확인할 수 있습니다.","身近なものを撮ってMuseに確認しましょう。送信前に写真を確認できます。","Photograph a nearby object and ask Muse to check it. Review the photo before sending."))
             .setPositiveButton(funText("사진 찍기","撮影","Take photo")){_,_->
-                val lang=when(UiText.language(this)){DisplayLanguage.KO->InputLanguage.KOREAN;DisplayLanguage.JA->InputLanguage.JAPANESE;DisplayLanguage.EN->InputLanguage.ENGLISH}
+                val lang=when(UiText.language(this)){DisplayLanguage.KO->InputLanguage.KOREAN;DisplayLanguage.JA->InputLanguage.JAPANESE;DisplayLanguage.EN->InputLanguage.ENGLISH;DisplayLanguage.IT->InputLanguage.ITALIAN}
                 startActivity(Intent(this,CameraActivity::class.java).putExtra("hunt_prompt",FunPrompts.hunt(huntLabel(),lang)).putExtra("hunt_language",lang.name))
             }.setNeutralButton(funText("다른 미션","別のミッション","Another target")){_,_->funModes.mission=(funModes.mission+1)%5;showHunt()}
             .setNegativeButton(funText("종료","終了","End")){_,_->endFunMode()}.show()
@@ -314,6 +339,11 @@ class MainActivity : MuseActivity() {
     private val simpleMode get() = getSharedPreferences("gadget_ui", MODE_PRIVATE).getBoolean("simple", true)
     /** Replies are spoken in Muse's own voice, on unless switched off in gadget_ui/muse_voice. */
     private val museVoice get() = getSharedPreferences("gadget_ui", MODE_PRIVATE).getBoolean("muse_voice", true)
+    /** Whether Android's voice reads a message Muse has no audio for: Settings > Agent > Without Muse's voice. */
+    private val systemVoiceFallback get() = getSharedPreferences("gadget_ui", MODE_PRIVATE).getBoolean("system_voice_fallback", true)
+    /** How long after a turn here a reply typed elsewhere still counts as a follow-up and is spoken. */
+    private fun followUpWindowMinutes() = getSharedPreferences("reply_options", MODE_PRIVATE).getInt("followup_window", 15)
+    private fun followUpWindowLabel() = if (followUpWindowMinutes() == 2) "2 mins" else "15 mins"
     private val museVoiceSpoken = mutableSetOf<String>()
     private val deskEnabled get() = !simpleMode && getSharedPreferences("reading", MODE_PRIVATE).getBoolean("desk_clock", true)
     private val batteryReceiver = object : android.content.BroadcastReceiver() {
@@ -389,13 +419,16 @@ class MainActivity : MuseActivity() {
     private var briefingCommandReceived = false
     private val briefingReplyBuffer = StringBuilder()
     private val shake = ShakeDetector()
+    private val tumble get() = Tumble.of(getSharedPreferences("gadget_ui", MODE_PRIVATE).getString("tumble", null))
+    /** Android's own auto-rotate switch, which the rotation lock turns off. */
+    private val systemAutoRotate get() = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
     private val shakeListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             if (simpleMode) {
                 // Held upside down, the Muse tumbles over and the screen turns with it, as on the Charm.
                 // Shaking no longer clears history, and lying flat changes nothing.
-                if (::screen.isInitialized && !recording) {
+                if (::screen.isInitialized && !recording && tumble.allowed(systemAutoRotate)) {
                     if (event.values[1] < -6.5f) screen.orient(true) else if (event.values[1] > 6.5f) screen.orient(false)
                 }
                 return
@@ -580,7 +613,8 @@ class MainActivity : MuseActivity() {
         }
         cameraBar.addView(settingsButton,android.widget.FrameLayout.LayoutParams(dp(48),dp(48),android.view.Gravity.END).apply{rightMargin=dp(12)})
         paintRoundButton(settingsButton)
-        quietMode = getSharedPreferences("reply_options", MODE_PRIVATE).getBoolean("quiet", false)
+        val replyPrefs = getSharedPreferences("reply_options", MODE_PRIVATE)
+        voiceMode = if (replyPrefs.contains("voice_mode")) replyPrefs.getInt("voice_mode", 0) else if (replyPrefs.getBoolean("quiet", false)) 2 else 0
         quickButton = Button(this).apply {
             textSize = 12f; isAllCaps = false; minWidth = 0; minimumWidth = 0
             setPadding(0, 0, 0, 0); elevation = 0f; stateListAnimator = null
@@ -592,7 +626,7 @@ class MainActivity : MuseActivity() {
             setPadding(0, 0, 0, 0); minimumWidth = 0; minimumHeight = 0; elevation = 0f; stateListAnimator = null
             setOnClickListener {
                 toggleReplyMute()
-                android.widget.Toast.makeText(this@MainActivity, UiText.text(this@MainActivity, if (quietMode) "조용한 모드 켜짐" else "음성 답변 켜짐", if (quietMode) "サイレントモード ON" else "音声応答 ON", if (quietMode) "Quiet mode on" else "Voice replies on"), android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(this@MainActivity, when (voiceMode) { 1 -> UiText.text(this@MainActivity, "다른 기기 답변 무음", "よそからの返事は無音", "Unprompted replies muted"); 2 -> UiText.text(this@MainActivity, "무음 모드 켜짐", "サイレントモード ON", "Silent mode on"); else -> UiText.text(this@MainActivity, "음성 답변 켜짐", "音声応答 ON", "All replies spoken") }, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
         cameraBar.addView(quietButton, android.widget.FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.END).apply { rightMargin = dp(60) })
@@ -605,15 +639,37 @@ class MainActivity : MuseActivity() {
             screen.onVoiceNote = { wav -> sendVoiceNote(wav) }
             screen.onDiscardQueuedNotes = { discardQueuedNotes() }
             screen.onOpenLink = { url -> openLink(url) }
+            screen.onSpaces = { showSpaces() }
+            SpaceFiles.link = { connection }
             screen.onRefreshBriefing = { requestBriefing() }
             screen.onAskBriefingItem = { item -> sendTypedMessage(item.prompt(), plainConversation = true) }
             screen.onUpdateBriefingItem = { item ->
                 sendTypedMessage(BriefingPrompts.askToUpdateItem(latestBriefing, item), plainConversation = true)
             }
+            // Settings with a few named values open a list of them all instead of stepping to the next on each tap.
+            screen.settingsChoices = { title ->
+                val ui = getSharedPreferences("gadget_ui", MODE_PRIVATE)
+                when (title) {
+                    "Sound" -> SettingsChoice(listOf("All", "Own only", "Silent"), { voiceMode }) { setReplyMode(it) }
+                    "Avatar size" -> intArrayOf(100, 66, 33, 0).let { sizes -> SettingsChoice(listOf("Full height", "Large", "Medium", "Whole avatar"),
+                        { sizes.indexOf(ui.getInt("avatar_zoom", 100)).coerceAtLeast(0) }) { ui.edit().putInt("avatar_zoom", sizes[it]).apply(); screen.requestLayout(); screen.invalidate() } }
+                    "Screen timeout" -> intArrayOf(30, 60, 120, 300, 0).let { steps -> SettingsChoice(listOf("30 secs", "1 min", "2 mins", "5 mins", "Never"),
+                        { steps.indexOf(ui.getInt("screen_timeout", 120)) }) { ui.edit().putInt("screen_timeout", steps[it]).apply(); stayAwake() } }
+                    "Rotation" -> SettingsChoice(Tumble.entries.map { it.label }, { tumble.ordinal }) { ui.edit().putString("tumble", Tumble.entries[it].stored).apply() }
+                    "Display language" -> SettingsChoice(DisplayLanguage.entries.map { it.flag + "  " + it.label }, { UiText.language(this).ordinal }) {
+                        UiText.set(this, DisplayLanguage.entries[it]); refreshLanguageControls(); screen.refreshDisplayLanguage() }
+                    "Without Muse's voice" -> SettingsChoice(listOf(VoiceFallback.label(true), VoiceFallback.label(false)), { if (systemVoiceFallback) 0 else 1 }) {
+                        ui.edit().putBoolean("system_voice_fallback", it == 0).apply() }
+                    else -> null
+                }
+            }
             screen.settingsRows = {
                 val ui = getSharedPreferences("gadget_ui", MODE_PRIVATE)
                 listOf(
-                    SettingsRow("Device", "Sound", { if (quietMode) "Off" else "On" }, icon = "sound", kind = RowKind.TOGGLE, checked = { !quietMode }) { toggleReplyMute() },
+                    SettingsRow("Device", "Sound", { when (voiceMode) { 1 -> "Own only"; 2 -> "Silent"; else -> "All" } }, icon = "sound", kind = RowKind.CHOICE, checked = { voiceMode == 0 }) { quietButton.performClick() },
+                    SettingsRow("Device", "Follow-up window", { followUpWindowLabel() }, icon = "timeout", kind = RowKind.CHOICE) {
+                        val steps = intArrayOf(15, 2); val at = steps.indexOf(followUpWindowMinutes())
+                        getSharedPreferences("reply_options", MODE_PRIVATE).edit().putInt("followup_window", steps[(at + 1).mod(steps.size)]).apply() },
                     SettingsRow("Device", "Wi-Fi and system", icon = "wifi", kind = RowKind.NAV) { leftForCamera = true; startActivity(Intent(Settings.ACTION_SETTINGS)) },
                     SettingsRow("Device", "Bluetooth", icon = "bluetooth", kind = RowKind.NAV) { openBluetooth() },
                     SettingsRow("Device", "Music controls", { if (screen.music.allowed) "On" else "Off" }, icon = "music", kind = RowKind.TOGGLE, checked = { screen.music.allowed }) {
@@ -633,9 +689,61 @@ class MainActivity : MuseActivity() {
                                 screen.refreshSettings()
                             }
                         } },
+                    SettingsRow("Appearance", "Avatar shape", { when (ui.getInt("avatar_shape", 50)) { 50 -> "Circle"; 35 -> "Squircle"; 20 -> "Rounded"; else -> "Square" } + ", cut ${ui.getInt("avatar_cut", 0)}%" }, icon = "theme", kind = RowKind.NAV) {
+                        // A frame of the owner's own idle clip, so the page shows the real result.
+                        val frame = AvatarSync.clip(this, "idle")?.let { clip ->
+                            try { android.media.MediaMetadataRetriever().run { setDataSource(clip.path); val shot = getFrameAtTime(0); release(); shot } } catch (_: Exception) { null }
+                        }
+                        screen.showOverlay(CutPicker(this, ui.getInt("avatar_shape", 50), ui.getInt("avatar_cut", 0).coerceIn(0, 50), AvatarSync.accentBright(this), frame, screen.paleBackdrop,
+                            { shape, cut -> ui.edit().putInt("avatar_shape", shape).putInt("avatar_cut", cut).apply(); screen.shapeVideo() }) { screen.hideOverlay(); screen.refreshSettings() }) },
+                    SettingsRow("Appearance", "Avatar size", { when (ui.getInt("avatar_zoom", 100)) { 100 -> "Full height"; 66 -> "Large"; 33 -> "Medium"; else -> "Whole avatar" } }, icon = "sliders", kind = RowKind.CHOICE) {
+                        // Steps from filling the height, where a wide avatar loses its sides, down to showing all of it.
+                        ui.edit().putInt("avatar_zoom", when (ui.getInt("avatar_zoom", 100)) { 100 -> 66; 66 -> 33; 33 -> 0; else -> 100 }).apply()
+                        screen.requestLayout(); screen.invalidate()
+                    },
                     SettingsRow("Appearance", "Screen timeout", { screenTimeoutLabel() }, icon = "timeout", kind = RowKind.CHOICE) {
                         val steps = intArrayOf(30, 60, 120, 300, 0); val at = steps.indexOf(ui.getInt("screen_timeout", 120))
                         ui.edit().putInt("screen_timeout", steps[(at + 1).mod(steps.size)]).apply(); stayAwake() },
+                    SettingsRow("Appearance", "Tray buttons", { TrayItems.label(ui.getStringSet("tray_hidden", emptySet()).orEmpty()) }, icon = "tray", kind = RowKind.NAV) {
+                        // Which buttons rise from the bottom on a swipe up, and in what order: a tick to show one, arrows to move it.
+                        // Settings has no tick: it always shows.
+                        var order = TrayItems.order(ui.getString("tray_order", null))
+                        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(4), dp(12), dp(4)) }
+                        fun fill() {
+                            list.removeAllViews()
+                            for (item in order) {
+                                val hidden = item in ui.getStringSet("tray_hidden", emptySet()).orEmpty()
+                                val row = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+                                if (item in TrayItems.choices) {
+                                    row.addView(android.widget.CheckBox(this).apply {
+                                        isChecked = !hidden; contentDescription = tr(TrayItems.name(item))
+                                        setOnClickListener { ui.edit().putStringSet("tray_hidden", TrayItems.set(ui.getStringSet("tray_hidden", emptySet()).orEmpty(), item, isChecked)).apply(); screen.refreshSettings() }
+                                    }, LinearLayout.LayoutParams(0, dp(48), 1f))
+                                }
+                                row.addView(TextView(this).apply { text = TrayItems.name(item); textSize = 16f; setTextColor(MuseTheme.ink) }, LinearLayout.LayoutParams(0, -2, 3f))
+                                for (up in listOf(true, false)) row.addView(Button(this).apply {
+                                    text = if (up) "\u2191" else "\u2193"; isEnabled = up && item != order.first() || !up && item != order.last()
+                                    contentDescription = tr(if (up) "Move up" else "Move down")
+                                    setOnClickListener { order = TrayItems.move(order, item, up); ui.edit().putString("tray_order", TrayItems.stored(order)).apply(); fill() }
+                                }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                                list.addView(row)
+                            }
+                        }
+                        fill()
+                        MuseAlertDialogBuilder(this).setTitle("Tray buttons").setView(android.widget.ScrollView(this).apply { addView(list) })
+                            .setPositiveButton("Close", null).show() },
+                    SettingsRow("Appearance", "Conversation", { if (ui.getString("chat_style", "charm") == "sides") "Sides" else "Charm" }, icon = "chat", kind = RowKind.CHOICE) {
+                        // Charm: centred bubbles with the Muse small at the bottom, as on the Charm. Sides: the owner's bubbles right, Muse's left, the Muse in a corner.
+                        ui.edit().putString("chat_style", if (ui.getString("chat_style", "charm") == "sides") "charm" else "sides").apply()
+                        screen.readChatStyle(); renderConversation() },
+                    SettingsRow("Appearance", "Rotation", { tumble.label }, icon = "refresh", kind = RowKind.CHOICE) {
+                        // Whether the Muse tumbles over when the device is held upside down: as Android's rotation lock says, always, or never.
+                        ui.edit().putString("tumble", tumble.next().stored).apply() },
+                    SettingsRow("Appearance", "Display language", { UiText.language(this).label }, icon = "chat", kind = RowKind.CHOICE) {
+                        UiText.set(this, DisplayLanguage.entries[(UiText.language(this).ordinal + 1) % DisplayLanguage.entries.size])
+                        refreshLanguageControls(); screen.refreshDisplayLanguage() },
+                    SettingsRow("Device", "Buzz on hold", { if (ui.getBoolean("buzz_on_hold", false)) "On" else "Off" }, icon = "sound", kind = RowKind.TOGGLE, checked = { ui.getBoolean("buzz_on_hold", false) }) {
+                        ui.edit().putBoolean("buzz_on_hold", !ui.getBoolean("buzz_on_hold", false)).apply() },
                     SettingsRow("Accessibility", "Text size", { "${ReadingSettings.size(this).toInt()} sp" }, icon = "sliders", kind = RowKind.CHOICE) { showTextSizeSettings() },
                     SettingsRow("Accessibility", "Color correction", icon = "theme", kind = RowKind.NAV) {
                         openSystemSettings("android.settings.COLOR_CORRECTION_SETTINGS", android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -651,6 +759,19 @@ class MainActivity : MuseActivity() {
                     SettingsRow("Side button", "Double-tap", { sideDoubleTapLabel() }, icon = "double_tap", kind = RowKind.CHOICE) { cycleSideDoubleTap() },
                     SettingsRow("Agent", "Muse's own voice", { if (museVoice) "On" else "Off" }, icon = "voice", kind = RowKind.TOGGLE, checked = { museVoice }) {
                         ui.edit().putBoolean("muse_voice", !museVoice).apply(); connection?.voiceReplies = museVoice },
+                    SettingsRow("Agent", "Without Muse's voice", { VoiceFallback.label(systemVoiceFallback) }, icon = "voice", kind = RowKind.CHOICE) {
+                        // Muse has no audio for what it says unprompted: read it in Android's voice, or only show it.
+                        ui.edit().putBoolean("system_voice_fallback", !systemVoiceFallback).apply() },
+                    SettingsRow("Agent", "Ignored from Muse", { unhandled.all.size.let { if (it == 0) "Nothing" else "$it kinds" } }, icon = "link", kind = RowKind.NAV) {
+                        // What Muse sent that this app has no use for yet: names and counts, a hint at features to add.
+                        val rows = unhandled.all.entries.sortedByDescending { (it.value as? Int) ?: 0 }.joinToString("\n") { "${it.key.substringAfter(':')}  \u00D7${it.value}  (${it.key.substringBefore(':')})" }
+                        MuseAlertDialogBuilder(this).setTitle("Ignored from Muse")
+                            .setMessage(rows.ifBlank { "Nothing so far. Commands, events and cards Muse sends that this app does not handle are counted here." })
+                            .setNegativeButton("Close", null)
+                            .setPositiveButton("Clear") { _, _ -> unhandled.edit().clear().apply(); screen.refreshSettings() }.show() },
+                    SettingsRow("Agent", "Live call", { if (inCall) "On a call. Tap to end" else if (gadgetReady && (!connected || connection?.viaTunnel == true)) "Needs Wi-Fi. Not available over the phone link" else "Tap, or double press the side button" }, icon = "voice", kind = RowKind.NAV) { if (inCall) endCall() else startVideoCall() },
+                    SettingsRow("Agent", "Phone link", { phoneLinkLabel() }, icon = "bluetooth", kind = RowKind.NAV) { togglePhoneLink() },
+                    SettingsRow("Agent", "Android RPA bonding", { androidRpaBondingLabel() }, icon = "link", kind = RowKind.NAV) { toggleAndroidRpaBonding() },
                     SettingsRow("Agent", "Reconnect to Muse", { if (connected) "Connected" else "Offline" }, icon = "link", kind = RowKind.STATUS) { disconnect(); connect() },
                     SettingsRow("Agent", "Refresh avatar", { avatarStatus }, icon = "refresh", kind = RowKind.STATUS) {
                         val link = connection
@@ -669,6 +790,12 @@ class MainActivity : MuseActivity() {
                         }
                     },
                     SettingsRow("System", "Default assistant", { assistantLabel() }, icon = "voice", kind = RowKind.NAV) { openSystemSettings(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS) },
+                    SettingsRow("System", "Version", { BuildConfig.VERSION_NAME + (UpdateCheck.newer(this)?.let { ", $it is out" } ?: "") }, icon = "refresh", kind = RowKind.NAV) {
+                        val newer = UpdateCheck.newer(this)
+                        MuseAlertDialogBuilder(this).setTitle(if (newer == null) "Version ${BuildConfig.VERSION_NAME}" else "Version $newer is out")
+                            .setMessage(if (newer == null) "This is the newest version the device knows of. It checks once a day."
+                                else "This device runs ${BuildConfig.VERSION_NAME}. To update, connect it to the computer by USB and run scripts/install.sh in the r1-muse folder, or ask your coding agent to update it. Pairing and settings are kept.")
+                            .setPositiveButton("Close", null).show() },
                     SettingsRow("System", "Setup check", { doctorSummary() }, icon = "check", kind = RowKind.STATUS) { showSetupDoctor() },
                     SettingsRow("System", "Pair with Muse again", icon = "pair", kind = RowKind.ACTION) { confirmRepairPairing() },
                     SettingsRow("System", "Apps", icon = "apps", kind = RowKind.NAV) { openApps() },
@@ -677,6 +804,10 @@ class MainActivity : MuseActivity() {
             }
             screen.onToggleSound = { quietButton.performClick() }
             screen.isSoundOn = { !quietMode }
+        }
+        dev.cameronpak.muser1.transport.Unhandled.sink = { kind, name ->
+            val key = "$kind:$name"
+            if (unhandled.contains(key) || unhandled.all.size < 60) unhandled.edit().putInt(key, unhandled.getInt(key, 0) + 1).apply()
         }
         setContentView(root)
         refreshLanguageControls()
@@ -797,12 +928,12 @@ class MainActivity : MuseActivity() {
         quickButton.text = if(stopControlVisible)UiText.text(this,"■ 음성 정지","■ 音声停止","■ Stop voice")else UiText.text(this, "빠른 기능", "クイック機能", "Quick actions")
         quickButton.contentDescription=quickButton.text
         paintButton(quickButton,stopControlVisible)
-        quietButton.setImageResource(if (quietMode) R.drawable.ic_quiet else R.drawable.ic_speaker)
-        quietButton.imageTintList=android.content.res.ColorStateList.valueOf(if(quietMode)MuseTheme.inkMuted else MuseTheme.onAccent(MuseTheme.accentBright(this)))
-        quietButton.contentDescription = UiText.text(this, if (quietMode) "음성 OFF: 눌러서 켜기" else "음성 ON: 눌러서 끄기", if (quietMode) "音声 OFF: タップしてオン" else "音声 ON: タップしてオフ", if (quietMode) "Voice OFF: tap to enable" else "Voice ON: tap to disable")
+        quietButton.setImageResource(if (voiceMode == 2) R.drawable.ic_quiet else R.drawable.ic_speaker)
+        quietButton.imageTintList=android.content.res.ColorStateList.valueOf(when(voiceMode){2->MuseTheme.inkMuted;1->MuseTheme.ink;else->MuseTheme.onAccent(MuseTheme.accentBright(this))})
+        quietButton.contentDescription = when (voiceMode) { 1 -> UiText.text(this, "다른 기기 답변 무음: 눌러서 변경", "よそからの返事は無音: タップして変更", "Unprompted muted: tap to change"); 2 -> UiText.text(this, "음성 OFF: 눌러서 켜기", "音声 OFF: タップして変更", "Voice OFF: tap to change"); else -> UiText.text(this, "음성 ON: 눌러서 끄기", "全部の返事を再生: タップして変更", "All replies spoken: tap to change") }
         val circle = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.OVAL
-            setColor(if (!quietMode) MuseTheme.accentBright(this@MainActivity) else MuseTheme.panel)
+            setColor(when (voiceMode) { 0 -> MuseTheme.accentBright(this@MainActivity); 1 -> MuseTheme.inkMuted; else -> MuseTheme.panel })
             setStroke(1, MuseTheme.panelStroke)
         }
         quietButton.background = android.graphics.drawable.InsetDrawable(circle, (8 * resources.displayMetrics.density).toInt())
@@ -828,10 +959,12 @@ class MainActivity : MuseActivity() {
             when (hook) { "work" -> { screen.setWorking(true); screen.activityNote = next.getStringExtra("text").orEmpty(); screen.postDelayed({ screen.setWorking(false); screen.activityNote = "" }, 9000) }; "lock" -> screen.postDelayed({ toggleRest() }, 1200); "music" -> screen.music.fake("River Flows in You", "Brooklyn Duo", AvatarSync.still(this)?.let { android.graphics.BitmapFactory.decodeFile(it.path) }); "musiccard" -> screen.openMusic(); "bluetooth" -> openBluetooth(); "apps" -> openApps(); "weather" -> showAnswerCard("weather", org.json.JSONObject().put("condition", next.getStringExtra("text") ?: "Cloudy").put("temperature", 42).put("location", "Sample City").put("rain_percent", 2).put("wind", "NW 4 mph").put("night", next.getIntExtra("n", 0) == 1), "t" + System.currentTimeMillis()); "score" -> showAnswerCard("score", org.json.JSONObject().put("league", "NBA").put("status", "Final").put("away_team", "BOS").put("away_score", 105).put("home_team", "CHA").put("home_score", 99), "t" + System.currentTimeMillis()); "briefing" -> showAnswerCard("card", org.json.JSONObject().put("label", "TONIGHT").put("title", "Christmas parade").put("body", "Starts at 7 on Main Street. Roads close from 6. Park at the school lot."), "t" + System.currentTimeMillis()); "timer" -> { android.util.Log.i("MuseR1", "timer test: exact=" + LocalClock.exact(this)); if (LocalClock.exact(this)) { LocalClock.add(this, ClockCommand("timer", seconds = next.getIntExtra("n", 8).toLong(), title = "Test")); watchClock() } }; "alarm" -> screen.showOverlay(AlarmCard(this, { screen.hideOverlay() }, { screen.hideOverlay() }).apply { title = "Alarm 1"; time = "04:47" }); "theme" -> screen.showOverlay(ThemePicker(this, AvatarSync.ownColor(this), AvatarSync.chosenColor(this)) { screen.hideOverlay() }); "tumble" -> screen.tumble(); "celebrate" -> screen.celebrate(); "wake" -> screen.wake(); "tray" -> screen.openTray(); "options" -> screen.showOptions(listOf("Mar 12-16, 4 nights", "Mar 12-17, 5 nights", "Let it lapse")) { index -> android.util.Log.i("MuseR1", "test option picked $index") }; "rest" -> screen.postDelayed({ toggleRest() }, 1500); "pill" -> screen.flashPill("Device hot", 6000); "shape" -> connection?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.debugShape(next.getIntExtra("n", 10)) }.onFailure { android.util.Log.i("MuseR1", "shape failed " + it) } } }; "cards" -> connection?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.replayCards(next.getIntExtra("n", 60)) }.onFailure { android.util.Log.i("MuseR1", "cards failed " + it) } } }; "pics" -> connection?.let { c -> scope.launch { val paths = runCatching { withContext(Dispatchers.IO) { c.recentImagePaths() } }.getOrDefault(emptyList()); android.util.Log.i("MuseR1", "pics: " + paths.size); if (paths.isNotEmpty()) receiveImages("test-" + System.currentTimeMillis(), paths) } }; "outside" -> next.getStringExtra("text")?.let { receiveOutside("test-" + System.currentTimeMillis(), it, OutsideRouting.Candidate(deviceOrigin = OutsideRouting.DeviceOrigin.OURS)) }; "say" -> next.getStringExtra("text")?.let { sendTypedMessage(it, plainConversation = true) }; "news" -> receiveOutside("test-" + System.currentTimeMillis(), "Flight to Rome just got cheaper. Ready to book?", OutsideRouting.Candidate(deviceOrigin = OutsideRouting.DeviceOrigin.OURS)) }
         }.onFailure { android.util.Log.w("MuseR1", "test hook ignored: " + it.javaClass.simpleName) }
     }
-    internal fun toggleReplyMute() {
-        quietMode = !quietMode
-        getSharedPreferences("reply_options", MODE_PRIVATE).edit().putBoolean("quiet", quietMode).apply()
-        if (quietMode) {
+    internal fun toggleReplyMute() = setReplyMode((voiceMode + 1) % 3)
+    /** 0 reads every reply aloud, 1 only replies to what was said here, 2 none. */
+    private fun setReplyMode(mode: Int) {
+        voiceMode = mode.coerceIn(0, 2)
+        getSharedPreferences("reply_options", MODE_PRIVATE).edit().putInt("voice_mode", voiceMode).apply()
+        if (voiceMode != 0) {
             speech.stop()
             if (continuous && !sending && !recording) scheduleListening()
         }
@@ -1304,17 +1437,23 @@ class MainActivity : MuseActivity() {
 
     /** Speak a finished message in Muse's own voice, or Android's if Muse has no audio for it. */
     private fun speakInMuseVoice(id: String, text: String) {
+        // On a call Muse is already speaking these words in the call's own audio; reading them out again would talk over it.
+        if (callVoice) return
         val link = connection
         scope.launch {
             val mp3 = if (link == null) null else withContext(Dispatchers.IO) { runCatching { link.voiceMp3(id) }.getOrNull() }
-            if (replySpeechStopped || recording) return@launch
-            if (mp3 != null && mp3.size > 200) {
-                val file = withContext(Dispatchers.IO) {
-                    cacheDir.listFiles { f -> f.name.startsWith("muse-voice-") }?.forEach { it.delete() }
-                    java.io.File(cacheDir, "muse-voice-${System.currentTimeMillis()}.mp3").also { it.writeBytes(mp3) }
+            if (replySpeechStopped || recording || callVoice) return@launch
+            when (VoiceFallback.voice(museAudio = mp3 != null && mp3.size > 200, systemVoice = systemVoiceFallback)) {
+                VoiceFallback.Voice.MUSE -> {
+                    val file = withContext(Dispatchers.IO) {
+                        cacheDir.listFiles { f -> f.name.startsWith("muse-voice-") }?.forEach { it.delete() }
+                        java.io.File(cacheDir, "muse-voice-${System.currentTimeMillis()}.mp3").also { it.writeBytes(mp3!!) }
+                    }
+                    speech.playFile(file)
                 }
-                speech.playFile(file)
-            } else speech.speak(text, replyLanguage())
+                VoiceFallback.Voice.SYSTEM -> speech.speak(text, replyLanguage())
+                VoiceFallback.Voice.NONE -> {} // shown, not read
+            }
         }
     }
 
@@ -1324,11 +1463,238 @@ class MainActivity : MuseActivity() {
      * and show up in the conversation only.
      */
     private var connectedAt = 0L
+    private var gadgetTurnAt = 0L
+    private var lastOwnTurnAt = 0L
+    private val callRecord = CallRecord()
+    /** On a live call made from this device, or within [tailMs] of its end, when the last words are still arriving. */
+    private fun ownCall(tailMs: Long) = inCall || (callEndedAt != 0L && android.os.SystemClock.elapsedRealtime() - callEndedAt < tailMs)
+    /** What the owner said on a call, as Muse heard it: the other half of the call's written record. */
+    private fun receiveCallUser(id: String, text: String) {
+        // A line already shown before the app was restarted comes back if Muse replays the chat.
+        if (!callRecord.knows(id) && !firstTime("said-$id")) return
+        callRecord.said(id, text, android.os.SystemClock.elapsedRealtime(), history, activeTurn)
+        historyStore.save(history)
+        renderConversation()
+    }
+    private var callLink: dev.cameronpak.muser1.transport.VoiceLink? = null
+    private var callJob: Job? = null
+    private val inCall get() = callJob?.isActive == true
+    private var callEndedAt = 0L
+    /** A call is under way or ended moments ago: its last words may still be arriving as messages. */
+    private val callVoice get() = inCall || (callEndedAt != 0L && android.os.SystemClock.elapsedRealtime() - callEndedAt < 15_000) ||
+        (gadgetTurnAt != 0L && android.os.SystemClock.elapsedRealtime() - gadgetTurnAt < 45_000)   // the phone link speaks its own reply
+    private fun startCall() {
+        val link = connection
+        when {
+            inCall -> return
+            link == null || !connected || link.viaTunnel -> { screen.flashPill(if (gadgetReady) "Live calls need Wi-Fi" else "Not connected to Muse", 4000); return }
+            recording || sending -> { screen.flashPill("Busy. Try again in a moment"); return }
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> { screen.flashPill("The microphone is not allowed"); return }
+        }
+        speech.stop(); stayAwake()
+        callRecord.begin()
+        screen.flashPill("Calling Muse\u2026", 30_000)
+        callJob = scope.launch {
+            val reason = withContext(Dispatchers.IO) {
+                val voice = link!!.voiceLink() ?: return@withContext "no_connection"
+                callLink = voice
+                val audio = CallAudio()
+                try {
+                    if (!audio.ready) return@withContext "audio_unavailable"
+                    audio.start()
+                    screen.voiceLevels = { floatArrayOf(audio.micLevel, audio.speakerLevel) }
+                    voice.call(link.deviceId, audio,
+                        onState = { state -> runOnUiThread {
+                            // The screen shows a call with the states it already has: the listening badge, the speaking Muse, and rest.
+                            when (state) {
+                                "connected" -> { screen.flashPill("On a call. Speak", 5000); screen.refreshSettings() }
+                                "listening" -> updateStatus("LISTENING")
+                                "speaking" -> updateStatus("MUSE IS SPEAKING")
+                                else -> updateStatus("READY")
+                            }
+                            stayAwake()
+                        } },
+                        onWords = { })
+                } finally { screen.voiceLevels = null; audio.close(); voice.close(); callLink = null }
+            }
+            callEndedAt = android.os.SystemClock.elapsedRealtime()
+            updateStatus("READY")
+            android.util.Log.i("MuseR1", "voice call ended: $reason")
+            screen.flashPill(when (reason) { "hung_up", "muse_ended", "quiet", "muse_closed" -> "Call ended"; "time_limit" -> "Call ended: five minute limit"; else -> "Call failed" }, 4000)
+            screen.refreshSettings()
+        }
+    }
+    private fun endCall() { callLink?.hangUp() }
+    /** The side button, pressed once during a call: hang up. False when there is no call. */
+    internal fun sideButtonEndsCall(): Boolean { if (!inCall) return false; endCall(); screen.hideOverlay(); screen.flashPill("Call ended", 3000); return true }
+    /** The side button, pressed twice quickly: call Muse. */
+    internal fun sideButtonCall() { if (simpleMode) startVideoCall() }
+
+    /**
+     * Local addition: a video call. Muse's live picture of the avatar fills the screen and its mouth moves as it
+     * speaks; sound goes both ways as Opus. Half duplex, as the voice call is. A tap on the picture hangs up.
+     */
+    private fun startVideoCall() {
+        val link = connection
+        when {
+            inCall -> return
+            link == null || !connected || link.viaTunnel -> { screen.flashPill(if (gadgetReady) "Live calls need Wi-Fi" else "Not connected to Muse", 4000); return }
+            recording || sending -> { screen.flashPill("Busy. Try again in a moment"); return }
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> { screen.flashPill("The microphone is not allowed"); return }
+        }
+        speech.stop(); stayAwake()
+        callRecord.begin()
+        // The call's own screen: the picture, a line that says what is happening until the picture arrives, and
+        // one plain button to hang up. A tap elsewhere does nothing, so a stray touch cannot end the call.
+        fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+        val view = android.view.TextureView(this)
+        val note = android.widget.TextView(this).apply {
+            text = tr("Calling Muse\u2026"); setTextColor(android.graphics.Color.WHITE); textSize = 18f; gravity = android.view.Gravity.CENTER
+        }
+        // The red round button that ends the call, with the handset-down mark phones use.
+        val hangUp = android.widget.ImageView(this).apply {
+            setImageResource(R.drawable.ic_call_end); scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE; setPadding(dp(9), dp(9), dp(9), dp(9))
+            background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(android.graphics.Color.rgb(214, 48, 49)) }
+            contentDescription = tr("End the call")
+        }
+        // Muse's picture over the whole screen, the avatar whole in it. It comes on white; until the first picture
+        // arrives the screen is black with the line of text.
+        val picture = CallLayout.picture(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        // How long the call has lasted, beside the button; it starts with the first picture.
+        val timer = android.widget.TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE); textSize = 17f; text = CallLayout.timer(0); minWidth = dp(44)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+        }
+        var pictureAt = 0L
+        lateinit var callScreen: android.widget.FrameLayout
+        val tick = object : Runnable { override fun run() {
+            if (!callScreen.isAttachedToWindow) return
+            timer.text = CallLayout.timer(android.os.SystemClock.elapsedRealtime() - pictureAt); timer.postDelayed(this, 500)
+        } }
+        hangUp.setOnClickListener {
+            // The screen goes at once; the call's own goodbye to Muse finishes behind it.
+            android.util.Log.i("MuseR1", "video call: end button"); endCall(); screen.hideOverlay(callScreen); screen.flashPill("Call ended", 3000)
+        }
+        callScreen = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK); isClickable = true
+            addView(view, android.widget.FrameLayout.LayoutParams(picture.width, picture.height).apply { leftMargin = picture.left; topMargin = picture.top })
+            addView(note, android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.CENTER))
+            // One chip floating at the bottom centre: how long the call has lasted, and the button that ends it.
+            addView(android.widget.LinearLayout(context).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(dp(18), dp(6), dp(6), dp(6))
+                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(android.graphics.Color.argb(235, 24, 24, 28)) }
+                addView(timer, android.widget.LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(14) })
+                addView(hangUp, android.widget.LinearLayout.LayoutParams(dp(44), dp(44)))
+            }, android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
+        }
+        view.surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(texture: android.graphics.SurfaceTexture, width: Int, height: Int) {
+                if (inCall) return
+                val surface = android.view.Surface(texture)
+                callJob = scope.launch {
+                    val reason = withContext(Dispatchers.IO) { runVideoCall(link!!, surface) }
+                    callEndedAt = android.os.SystemClock.elapsedRealtime()
+                    android.util.Log.i("MuseR1", "video call ended: $reason")
+                    surface.release(); screen.hideOverlay(callScreen); updateStatus("READY")
+                    // No route for the picture (a network that blocks UDP): the same conversation without it, which
+                    // travels on the connection Muse already has.
+                    if (reason == "no_route") { callJob = null; screen.flashPill("No picture on this network. Voice only", 5000); startCall(); return@launch }
+                    if (reason != "hung_up") screen.flashPill(when (reason) { "ended", "quiet" -> "Call ended"; "time_limit" -> "Call ended: five minute limit"; else -> "Call failed" }, 4000)
+                    screen.refreshSettings()
+                }
+            }
+            override fun onSurfaceTextureSizeChanged(texture: android.graphics.SurfaceTexture, width: Int, height: Int) {}
+            override fun onSurfaceTextureDestroyed(texture: android.graphics.SurfaceTexture): Boolean { android.util.Log.i("MuseR1", "video call: surface gone"); endCall(); return true }
+            // The first picture is on screen: the line of text has done its job.
+            override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) {
+                if (note.visibility == View.VISIBLE) { note.visibility = View.GONE; callScreen.setBackgroundColor(android.graphics.Color.WHITE); pictureAt = android.os.SystemClock.elapsedRealtime(); tick.run() }
+            }
+        }
+        screen.showOverlay(callScreen)
+    }
+    private suspend fun runVideoCall(link: MuseConnection, surface: android.view.Surface): String {
+        val voice = link.voiceLink() ?: return "no_connection"
+        callLink = voice
+        val audio = CallAudio(48000)
+        if (!audio.ready) { audio.close(); voice.close(); callLink = null; return "audio_unavailable" }
+        val sink = VideoSink(surface); val decoder = OpusDecoder(); val encoder = OpusEncoder()
+        val begun = System.currentTimeMillis()
+        // Shared between the media thread and the microphone thread.
+        val audibleUntil = java.util.concurrent.atomic.AtomicLong(0); val active = java.util.concurrent.atomic.AtomicLong(begun)
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        var heard = false; var why = ""
+        var microphone: Thread? = null
+        try {
+            audio.start()
+            return voice.videoCall(link.deviceId,
+                onMedia = { media ->
+                    microphone = Thread({
+                        val silence = ByteArray(1920)
+                        while (running.get()) {
+                            val frame = audio.read() ?: break
+                            val now = System.currentTimeMillis()
+                            // Half duplex: while Muse's voice plays, and for half a second after, Muse hears silence.
+                            val gated = now < audibleUntil.get() + 500
+                            if (!gated && audio.micLevel > .12f) active.set(now)
+                            encoder.encode(if (gated) silence else frame) { packet -> media.sendAudio(packet, OpusEncoder.samples(packet)) }
+                        }
+                    }, "muse-call-microphone").also { it.start() }
+                },
+                onVideo = { unit -> sink.write(unit) },
+                onAudio = { packet ->
+                    val pcm = decoder.decode(packet)
+                    if (pcm.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        var sum = 0.0; var i = 0
+                        while (i + 1 < pcm.size) { val v = (pcm[i].toInt() and 0xff) or (pcm[i + 1].toInt() shl 8); sum += v.toDouble() * v; i += 2 }
+                        if (Math.sqrt(sum / (pcm.size / 2)) > 60) { heard = true; active.set(now); audibleUntil.set(maxOf(audibleUntil.get(), now) + pcm.size / 96) }   // 96 bytes a millisecond
+                        if (heard) audio.play(pcm)
+                    }
+                },
+                over = {
+                    val now = System.currentTimeMillis()
+                    when { now - active.get() > 45_000 -> { why = "quiet"; true }; now - begun > 300_000 -> { why = "time_limit"; true }; else -> false }
+                }).let { if (it == "ended") why.ifEmpty { it } else it }
+        } finally {
+            running.set(false)
+            android.util.Log.i("MuseR1", "video call: shown=${sink.shown} size=${sink.width}x${sink.height}")
+            audio.close(); runCatching { microphone?.join(500) }
+            encoder.close(); decoder.close(); sink.close(); voice.close(); callLink = null
+        }
+    }
+
+    /**
+     * The owner removed this device in the Muse app. As the SDK's gadgets do, forget the pairing and the
+     * owner's data kept here: history, avatar, pictures and unsent notes. The SDK token stays for pairing again.
+     */
+    private fun forgetPairing() {
+        if (store.credentials() == null) return
+        disconnect()
+        store.forgetDevice()
+        spaceLookup?.results?.complete(null)
+        spaceLookup = null
+        spaceLookupStatus = null
+        spaceOpenJob?.cancel()
+        getSharedPreferences("spaces", MODE_PRIVATE).edit().clear().apply()
+        SpaceFiles.forgetAll(this)
+        spacesPanel?.let { screen.hideOverlay(it) }
+        activeTurn = null; history.clear(); historyStore.save(history)
+        listOf(java.io.File(filesDir, "avatar"), notesDir, mediaDir).forEach { dir -> dir.listFiles()?.forEach { it.delete() } }
+        getSharedPreferences("avatar_sync", MODE_PRIVATE).edit().clear().apply()
+        screen.message.text = ""; screen.refreshAvatar(); screen.showIdle()
+        screen.showNotice("Muse removed this device. Pair it again from the Muse app.")
+    }
     private var lastOwnSendAt = 0L // the three turn-sends mark this
     private var lastForeignUserAt = 0L // a user question arrived that this gadget did not send
     private var lastForeignUserSeq = 0L // its chat sequence: the latest question before an answer helps fallback ordering
     private var lastOwnUserSeq = 0L // this device's question sequence, once the echo arrives
-    private val ownUserTurnIds = LinkedHashSet<String>() // acknowledged / own-device user IDs kept across reconnects
+    // Acknowledged / own-device user IDs, kept across reconnects and app restarts.
+    private val ownUserTurnIds: LinkedHashSet<String> by lazy {
+        LinkedHashSet<String>().apply {
+            addAll(getSharedPreferences("own_turns", MODE_PRIVATE).getString("ids", "").orEmpty().split(',').filter { it.isNotBlank() })
+        }
+    }
     private val LONG_ANSWER = 260 // characters; past this the answer opens as a bubble to read
     private fun rememberOwnTurnId(id: String) {
         if (id.isBlank()) return
@@ -1339,6 +1705,7 @@ class MainActivity : MuseActivity() {
             it.next()
             it.remove()
         }
+        getSharedPreferences("own_turns", MODE_PRIVATE).edit().putString("ids", ownUserTurnIds.joinToString(",")).apply()
     }
     /** A user question visible on the account stream, classified by protocol device_id and turn ack. */
     private fun noteUserMessage(id: String, seq: Long, own: Boolean) {
@@ -1358,6 +1725,10 @@ class MainActivity : MuseActivity() {
             ownProactiveParent = candidate.ownProactiveParent || (candidate.proactiveParent.isNotBlank() && candidate.proactiveParent in ownUserTurnIds),
         )
         val proactive = resolved.parent.isBlank()
+        val followUp = resolved.parent.isNotBlank() && lastOwnTurnAt != 0L &&
+            android.os.SystemClock.elapsedRealtime() - lastOwnTurnAt < followUpWindowMinutes() * 60_000
+        // What is said on a call also arrives here as messages. They are kept as the call's written record, without the fuss of news.
+        val unprompted = (proactive || followUp) && !callVoice
         val speak = OutsideRouting.shouldSpeak(
             candidate = resolved,
             seen = OutsideRouting.Seen(lastForeignUserSeq, lastOwnUserSeq, lastForeignUserAt.takeIf { it > 0 }),
@@ -1380,22 +1751,25 @@ class MainActivity : MuseActivity() {
             // Strict ownership: foreign or unverified conversations are not this gadget's. Nothing is stored, shown or spoken.
             return
         }
-        wakeScreen()
-        if (sending && activeTurn != null && speak) {
+        if (unprompted) wakeScreen()
+        val previousTurn = (resolved.parent.isNotBlank() && connection?.isFromPreviousTurn(resolved.parent) == true) ||
+            (resolved.proactiveParent.isNotBlank() && connection?.isFromPreviousTurn(resolved.proactiveParent) == true)
+        if (activeTurn != null && OutsideRouting.joinsCurrentTurn(speak, sending, previousTurn)) {
             // A turn is open and Muse has answered in a message of its own (it often says "give me a
             // sec", looks something up, then answers separately). That is the reply: finish the turn with it.
-            // Foreign answers never finish one of this gadget's turns; they stay silent history below.
+            // Foreign answers and answers to an older turn stay in their own place below.
             receiveReply(id, text, true)
             return
         }
         stayAwake()
-        val turn = ConversationTurn()
+        // On a call made here, Muse's answer goes under what the owner has just said rather than in a turn of its own.
+        val turn = (if (ownCall(15_000)) callRecord.turnForAnswer(android.os.SystemClock.elapsedRealtime()) else null) ?: ConversationTurn().also { history.add(it) }
         turn.replies[id] = text
-        history.add(turn); historyStore.save(history)
-        if (proactive) screen.nextTag = "NEW FROM MUSE"; MuseTheme.haptic(screen, MuseTheme.Haptic.WARN)
+        historyStore.save(history)
+        if (unprompted) { screen.nextTag = "NEW FROM MUSE"; MuseTheme.haptic(screen, MuseTheme.Haptic.WARN) }
         renderConversation()
-        if (simpleMode && text.length > LONG_ANSWER) screen.post { screen.openAnswer() }
-        if (museVoice && !quietMode) { replySpeechStopped = false; museVoiceSpoken.add(id); speakInMuseVoice(id, text) }
+        if (unprompted && simpleMode && text.length > LONG_ANSWER) screen.post { screen.openAnswer() }
+        if (unprompted && museVoice && !unpromptedMuted) { replySpeechStopped = false; museVoiceSpoken.add(id); speakInMuseVoice(id, text) }
     }
 
     // What the web chat shows besides text, such as what Muse is doing, its browser tasks and result cards.
@@ -1548,12 +1922,13 @@ class MainActivity : MuseActivity() {
         }
 
         override fun requestChatSend(app: String, text: String, opId: Int) {
-            scope.launch {
-                val link = connection
-                if (link == null || !connected) { gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_OFFLINE); return@launch }
-                runCatching { link.sendText(text) }
-                    .onSuccess { gadgetApps.completeOp(opId, 0) }
-                    .onFailure { gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_OFFLINE) }
+            // A gadget app's message goes through the normal turn path: shown in the chat, tracked
+            // for its reply, shown and spoken, and never racing a turn that is already open.
+            val link = connection
+            if (link == null || !connected) { gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_OFFLINE); return }
+            if (!historyLoaded || recording || sending) { gadgetApps.completeOp(opId, dev.cameronpak.muser1.gadgetapps.Gadget.ERR_BUSY); return }
+            sendTypedMessage(text, plainConversation = true) { ok ->
+                gadgetApps.completeOp(opId, if (ok) 0 else dev.cameronpak.muser1.gadgetapps.Gadget.ERR_OFFLINE)
             }
         }
 
@@ -1596,14 +1971,25 @@ class MainActivity : MuseActivity() {
         return org.json.JSONObject().put("board", board).put("devices", org.json.JSONArray()).put("wasm", wasm)
     }
 
-    /** The Markdown guide Muse reads when apps are on. */
-    private val appGuide: String
+    /** The Markdown guide Muse can read for this device. */
+    private val deviceGuide: String
         get() = """
 # Rabbit r1
 
 A pocket gadget with a 2.9 inch portrait touchscreen (480 by 640), a speaker, a microphone, a side
 button and a scroll wheel.
 
+## Spaces
+
+${SpaceLookup.authoringGuide}
+
+${if (appsEnabled) gadgetAppGuide else ""}
+Alarms and timers: this device has its own. Use clock.set_timer and clock.set_alarm; they ring on
+the device even with its screen off. Cards: display.show_weather, display.show_score,
+display.show_card and display.show_briefing work while an app is not running.
+""".trim()
+
+    private val gadgetAppGuide = """
 ## Gadget apps
 
 This device runs small WebAssembly apps you write (API 1.3, module "gadget"). Save gadget.h,
@@ -1619,15 +2005,27 @@ The screen is 480 by 640, portrait and touch-enabled. The primary talk button's 
 closes the app; an on-screen Close control or app.stop also works. Memory budget 2 MB; 4 million
 instructions per callback; 8 timers; 256 objects. Device APIs are not advertised because this
 build has no registered sensors or actuators.
-
-Alarms and timers: this device has its own. Use clock.set_timer and clock.set_alarm; they ring on
-the device even with its screen off. Cards: display.show_weather, display.show_score,
-display.show_card and display.show_briefing work while an app is not running.
 """
 
     private fun receiveExtra(link: MuseConnection, kind: String, data: org.json.JSONObject) {
         when (kind) {
             "status" -> screen.activityNote = data.optString("text")
+            // A card that could not be shown: counted once, even when Muse sends the chat again after a reconnect.
+            "ignored" -> if (firstTime("ignored-" + data.optString("id"))) dev.cameronpak.muser1.transport.Unhandled.card(data.optString("kind"))
+            "space" -> {
+                val id = data.optString("id"); val slug = data.optString("slug"); val name = data.optString("name")
+                if (slug.isNotBlank()) rememberSpaces(listOf(slug to name), front = true)
+                if (id.isBlank() || slug.isBlank() || !firstTime("space-$id")) return
+                if (android.os.SystemClock.elapsedRealtime() - connectedAt < 4000) return
+                // The preview is a file in the workspace: keep the path after /fs/raw/, drop the version query.
+                val shot = runCatching { java.net.URLDecoder.decode(data.optString("preview").substringAfter("/fs/raw/", "").substringBefore('?'), "UTF-8") }.getOrDefault("")
+                scope.launch {
+                    val files = if (shot.isBlank()) emptyList() else fetchPictures(link, listOf(shot))
+                    kotlinx.coroutines.delay(900) // after the message it belongs to
+                    addToChat("card-space-$id", (if (files.isEmpty()) "" else "[[r1_images:" + files[0].name + "]]\n") +
+                        "**" + name + "**\nSpace\n[[r1_link:r1space:" + slug + "|Open]]")
+                }
+            }
             "browser" -> {
                 val id = data.optString("id"); val title = data.optString("title"); val domain = data.optString("domain"); val url = data.optString("url")
                 val done = data.optString("state") in setOf("completed", "failed", "cancelled", "canceled")
@@ -1655,15 +2053,7 @@ display.show_card and display.show_briefing work while an app is not running.
                         for (i in 0 until minOf(rows?.length() ?: 0, 8)) { val row = rows!!.optJSONObject(i) ?: continue
                             val address = row.optString("image"); row.remove("image")
                             if (!address.startsWith("https://")) continue
-                            runCatching {
-                                val file = java.io.File(mediaDir, mediaName(address))
-                                if (file.length() == 0L) {
-                                    val open = java.net.URL(address).openConnection().apply { connectTimeout = 8000; readTimeout = 12000 }
-                                    val bytes = open.getInputStream().use { it.readNBytes(3 * 1024 * 1024) }
-                                    if (bytes.size > 200) file.writeBytes(bytes)
-                                }
-                                if (file.length() > 0) row.put("file", file.name)
-                            }
+                            fetchPublicImage(address)?.let { row.put("file", it.name) }
                         }
                     }
                     delay(600)
@@ -1703,6 +2093,17 @@ display.show_card and display.show_briefing work while an app is not running.
     }
     // The gadget-app commands (app.* and files.*) plus device.guide's capabilities.
     private fun museCommand(link: MuseConnection, requestId: String, command: String, params: org.json.JSONObject) {
+        if (command == SpaceLookup.COMMAND) {
+            receiveSpaceLookup(link, requestId, params)
+            return
+        }
+        if (command == "device.guide") {
+            link.commandResult(requestId, true, org.json.JSONObject()
+                .put("format", "markdown")
+                .put("guide", deviceGuide)
+                .put("capabilities", capabilitiesJson()))
+            return
+        }
         // Cards, the status line and the clock are not gadget apps. They must keep working with
         // "Run apps" switched off, and they have their own handler: museClock.
         // Without this, every display.* and clock.* call was answered "unknown command".
@@ -1754,10 +2155,6 @@ display.show_card and display.show_briefing work while an app is not running.
             return
         }
         when (command) {
-            "device.guide" -> link.commandResult(requestId, true, org.json.JSONObject()
-                .put("format", "markdown")
-                .put("guide", appGuide)
-                .put("capabilities", capabilitiesJson()))
             "files.put" -> {
                 val path = params.optString("path").trim()
                 val name = params.optString("name").trim().ifBlank { path.substringAfterLast('/') }
@@ -1896,6 +2293,64 @@ display.show_card and display.show_briefing work while an app is not running.
         val label = params.optString("label").take(40)
         try {
             when (command) {
+                "display.draw_url" -> {
+                    val address = params.optString("url")
+                    if (!address.startsWith("https://")) { link.commandResult(requestId, false, error = "invalid_params: url must be an https:// address of an image"); return }
+                    scope.launch {
+                        val started = android.os.SystemClock.elapsedRealtime()
+                        val file = withContext(Dispatchers.IO) { fetchPublicImage(address) }
+                        if (file == null) { link.commandResult(requestId, false, error = "download_failed: the device could not get a picture from that address"); return@launch }
+                        val dark = asleepLink
+                        wakeScreen(); stayAwake()
+                        keepPictures("images-$requestId", listOf(file))
+                        screen.postDelayed({ screen.showPictures(listOf(file), 120_000) }, if (dark) 1500L else 0L)
+                        link.commandResult(requestId, true, org.json.JSONObject().put("bytes", file.length()).put("download_ms", android.os.SystemClock.elapsedRealtime() - started))
+                    }
+                }
+                "display.show_animation" -> {
+                    screen.hidePictures()
+                    link.commandResult(requestId, true, org.json.JSONObject().put("restored", true))
+                }
+                "device.health" -> {
+                    val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                    val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1) ?: -1
+                    val millivolts = battery?.getIntExtra(android.os.BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+                    val status = battery?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+                    val plugged = battery?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, -1) ?: -1
+                    val nothing = org.json.JSONObject.NULL
+                    // The field names the SDK's gadgets use (esp32 noise_control.cpp, device.health).
+                    link.commandResult(requestId, true, org.json.JSONObject().put("metrics", org.json.JSONObject()
+                        .put("battery_pct", if (level >= 0 && scale > 0) level * 100 / scale else nothing)
+                        .put("battery_mv", if (millivolts > 0) millivolts else nothing)
+                        .put("charging", if (status >= 0) status == android.os.BatteryManager.BATTERY_STATUS_CHARGING || status == android.os.BatteryManager.BATTERY_STATUS_FULL else nothing)
+                        .put("usb_power", if (plugged >= 0) plugged != 0 else nothing))
+                        .put("version", BuildConfig.VERSION_NAME))
+                }
+                "camera.capture" -> {
+                    // The owner sees every photo Muse takes: the camera opens on screen, and never while the device is locked.
+                    when {
+                        getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ->
+                            link.commandResult(requestId, false, error = "device_locked: the owner has to unlock the device first")
+                        checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ->
+                            link.commandResult(requestId, false, error = "camera_capture_failed: the app has no camera permission")
+                        MuseCapture.waiting?.isActive == true || recording ->
+                            link.commandResult(requestId, false, error = "busy: the device is in use, try again shortly")
+                        else -> {
+                            val wait = kotlinx.coroutines.CompletableDeferred<ByteArray?>()
+                            MuseCapture.waiting = wait
+                            wakeScreen(); stayAwake(); leftForCamera = true
+                            startActivity(Intent(this, CameraActivity::class.java).putExtra("muse_capture", true))
+                            scope.launch {
+                                val jpeg = kotlinx.coroutines.withTimeoutOrNull(25_000) { wait.await() }
+                                MuseCapture.waiting = null
+                                if (jpeg == null) link.commandResult(requestId, false, error = "camera_capture_failed: no photo was taken")
+                                else link.commandResult(requestId, true, org.json.JSONObject().put("format", "jpeg-base64")
+                                    .put("data_base64", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)).put("bytes", jpeg.size))
+                            }
+                        }
+                    }
+                }
                 "clock.set_timer" -> {
                     val seconds = params.optLong("seconds", 0)
                     require(seconds in 1..86400) { "seconds must be 1 to 86400" }
@@ -1914,7 +2369,10 @@ display.show_card and display.show_briefing work while an app is not running.
                     val all = LocalClock.entries(this); all.forEach { LocalClock.change(this, it.id, "delete") }
                     link.commandResult(requestId, true, org.json.JSONObject().put("removed", all.size))
                 }
-                else -> link.commandResult(requestId, false, error = "unknown command")
+                else -> {
+                    dev.cameronpak.muser1.transport.Unhandled.command(command)
+                    link.commandResult(requestId, false, error = "unknown command")
+                }
             }
         } catch (error: Exception) { link.commandResult(requestId, false, error = "invalid_params: " + (error.message ?: "could not set it")) }
         watchClock()
@@ -1945,7 +2403,203 @@ display.show_card and display.show_briefing work while an app is not running.
             }
         }
     }
+    // Local addition: the Spaces this r1 knows of, newest first, kept as slug and name.
+    private fun knownSpaces(): List<Pair<String, String>> =
+        SpaceList.parse(getSharedPreferences("spaces", MODE_PRIVATE).getString("list", null))
+    private fun rememberSpaces(found: List<Pair<String, String>>, front: Boolean, restoreHidden: Boolean = false): Boolean {
+        val prefs = getSharedPreferences("spaces", MODE_PRIVATE)
+        val before = knownSpaces()
+        val hidden = prefs.getStringSet("hidden", emptySet()).orEmpty()
+        // Recent chat and the full library refresh preserve removals. A named search or explicit open can add a Space back.
+        val merged = SpaceList.merge(before, hidden, found, front, restoreHidden)
+        if (!merged.changed) return false
+        prefs.edit().apply {
+            if (merged.hidden != hidden) putStringSet("hidden", merged.hidden)
+            if (merged.list != before) putString("list", SpaceList.encode(merged.list))
+        }.apply()
+        return merged.list != before
+    }
+    /** Take a Space off this r1's list and drop its kept copy. The Space itself stays with Muse. */
+    private fun forgetSpace(slug: String) {
+        val prefs = getSharedPreferences("spaces", MODE_PRIVATE)
+        prefs.edit().putStringSet("hidden", prefs.getStringSet("hidden", emptySet()).orEmpty() + slug)
+            .putString("list", SpaceList.encode(knownSpaces().filter { it.first != slug })).apply()
+        SpaceFiles.forget(this, slug)
+    }
+    private class PendingSpaceLookup(val id: String, val link: MuseConnection) {
+        val results = CompletableDeferred<List<Pair<String, String>>?>()
+    }
+
+    private var spaceLookup: PendingSpaceLookup? = null
+    private var spaceLookupStatus: String? = null
+    private var spacesPanel: SettingsPanel? = null
+    private var spaceOpenJob: Job? = null
+
+    private fun receiveSpaceLookup(link: MuseConnection, requestId: String, params: org.json.JSONObject) {
+        val lookup = spaceLookup
+        if (lookup == null || lookup.link !== link || lookup.id != params.opt("lookup_id") || lookup.results.isCompleted) {
+            link.commandResult(requestId, false, error = "stale_lookup: there is no matching Space search on this device")
+            return
+        }
+        val results = SpaceLookup.parseResults(params)
+        if (results == null) {
+            link.commandResult(requestId, false, error = "invalid_params: spaces must be an array of up to ${SpaceLookup.MAX_RESULTS} valid results")
+            return
+        }
+        lookup.results.complete(results)
+        link.commandResult(requestId, true)
+    }
+
+    private fun findSpacesWithMuse(link: MuseConnection, query: String) {
+        val lookup = PendingSpaceLookup(java.util.UUID.randomUUID().toString(), link)
+        spaceLookup = lookup
+        spaceLookupStatus = "Finding Spaces…"
+        spacesPanel?.rebuild()
+        stopContinuous(false)
+        sendTypedMessage(query.ifBlank { "Find my existing Spaces" }, plainConversation = true, outgoingMessage = SpaceLookup.queryPrompt(query, lookup.id)) { sent ->
+            if (!sent) lookup.results.complete(null)
+        }
+        scope.launch {
+            var status: String? = "No results from Muse. Try again."
+            try {
+                val found = withTimeoutOrNull(60_000) { lookup.results.await() }
+                if (spaceLookup !== lookup || connection !== link || found == null) return@launch
+                rememberSpaces(found, front = true, restoreHidden = query.isNotBlank())
+                if (found.isEmpty()) status = "No matching Spaces" else status = null
+            } finally {
+                if (spaceLookup === lookup) {
+                    spaceLookup = null
+                    spaceLookupStatus = status
+                    spacesPanel?.rebuild()
+                }
+            }
+        }
+    }
+
+    /** The Spaces list, opened from the tray. It also looks through recent chat for Spaces built elsewhere. */
+    private fun showSpaces() {
+        var removing = "" // the row held down: its next tap removes it
+        var lastQuery = ""
+        var openStatus: String? = null
+        lateinit var panel: SettingsPanel
+        fun openFromTray(slug: String, name: String? = null) {
+            openSpace(slug, name, panel) { status ->
+                openStatus = status
+                if (spacesPanel === panel) panel.rebuild()
+            }
+        }
+        panel = SettingsPanel(this, AvatarSync.accentBright(this), {
+            val saved = knownSpaces()
+            buildList {
+                add(SettingsRow("", "Find older Spaces", kind = RowKind.ACTION) {
+                    showSpaceSearch(lastQuery, onFind = { link, query ->
+                        lastQuery = query
+                        openStatus = null
+                        findSpacesWithMuse(link, query)
+                    }, onOpen = { slug -> lastQuery = slug; openFromTray(slug, slug) })
+                })
+                add(SettingsRow("", "Build for R1", kind = RowKind.ACTION) { showComposer(spaceBuild = true) })
+                spaceLookupStatus?.let { add(SettingsRow("", it, kind = RowKind.STATUS) {}) }
+                openStatus?.let { add(SettingsRow("", it, kind = RowKind.STATUS) {}) }
+                for ((slug, name) in saved) {
+                    add(SettingsRow("Saved Spaces · hold to remove", name, { if (removing == slug) "Remove?" else "Open" }, hold = { removing = slug }) {
+                        if (removing == slug) forgetSpace(slug) else openFromTray(slug)
+                        removing = ""
+                    })
+                }
+                if (saved.isEmpty() && spaceLookupStatus == null) {
+                    add(SettingsRow("", "No Spaces yet", kind = RowKind.STATUS) {})
+                }
+            }
+        }, { screen.hideOverlay() }, "Spaces")
+        screen.showOverlay(panel) {
+            if (spacesPanel === panel) spacesPanel = null
+        }
+        spacesPanel = panel
+        val link = connection ?: return
+        scope.launch {
+            val found = withContext(Dispatchers.IO) { runCatching { link.spaces(100) }.getOrDefault(emptyList()) }
+            if (connection === link && rememberSpaces(found, front = false) && spacesPanel === panel) panel.rebuild()
+        }
+    }
+
+    private fun showSpaceSearch(
+        query: String,
+        onFind: (MuseConnection, String) -> Unit,
+        onOpen: (String) -> Unit,
+    ) {
+        if (composer != null) return
+        val input = android.widget.EditText(this).apply {
+            setSingleLine(true)
+            hint = tr("Title or slug (optional)")
+            filters = arrayOf(android.text.InputFilter.LengthFilter(120))
+            setText(query)
+            selectAll()
+        }
+        val dialog = MuseAlertDialogBuilder(this).setTitle(tr("Find older Spaces"))
+            .setView(input)
+            .setNegativeButton(tr("Cancel"), null)
+            .setNeutralButton(tr("Open by slug"), null)
+            .setPositiveButton(tr("Find with Muse"), null)
+            .create()
+        composer = dialog
+        dialog.setOnDismissListener { composer = null }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val text = input.text.toString().trim()
+                val link = connection
+                when {
+                    link == null || !connected -> input.error = tr("Connect to Muse to search")
+                    recording || sending || !historyLoaded || spaceLookup != null -> input.error = tr("Wait for the current turn to finish.")
+                    else -> {
+                        dialog.dismiss()
+                        onFind(link, text)
+                    }
+                }
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val slug = input.text.toString().trim()
+                if (!SpaceFiles.slug.matches(slug)) {
+                    input.error = tr("Enter the Space slug, using lowercase letters, numbers, or hyphens")
+                } else {
+                    dialog.dismiss()
+                    onOpen(slug)
+                }
+            }
+            input.requestFocus()
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        }
+        dialog.show()
+    }
+
+    /** Fetch a Space's entry page from the workspace, then run the Space in the page viewer. */
+    private fun openSpace(
+        slug: String,
+        name: String? = null,
+        panel: SettingsPanel? = null,
+        onStatus: (String?) -> Unit = { status -> if (status != null) screen.flashPill(status, 4000) },
+    ) {
+        if (!SpaceFiles.slug.matches(slug)) return
+        spaceOpenJob?.cancel()
+        onStatus(tr("Opening…"))
+        spaceOpenJob = scope.launch {
+            val ready = withContext(Dispatchers.IO) { SpaceFiles.prepare(this@MainActivity, slug) }
+            if (foreground !== this@MainActivity || (panel != null && spacesPanel !== panel)) return@launch
+            if (!ready) {
+                onStatus(tr("Could not load the Space"))
+                return@launch
+            }
+            if (name != null) {
+                val title = if (name == slug) knownSpaces().firstOrNull { it.first == slug }?.second ?: name else name
+                rememberSpaces(listOf(slug to title), front = true, restoreHidden = true)
+            }
+            onStatus(null)
+            leftForCamera = true
+            startActivity(Intent(this@MainActivity, WebActivity::class.java).putExtra("space", slug))
+        }
+    }
     private fun openLink(url: String) {
+        if (url.startsWith("r1space:")) { openSpace(url.removePrefix("r1space:")); return }
         if (!url.startsWith("http")) return
         leftForCamera = true // keep the Muse link while the page is open
         startActivity(Intent(this, WebActivity::class.java).putExtra("url", url))
@@ -1954,6 +2608,42 @@ display.show_card and display.show_briefing work while an app is not running.
     // Pictures from the Muse's machine are kept in files/media and referenced from the history by a
     // marker. The conversation page draws them as a grid.
     private val mediaDir get() = java.io.File(filesDir, "media").apply { mkdirs() }
+    /**
+     * A picture from a public https address Muse sent, saved in the media folder; null if it cannot be had.
+     * Addresses on this device or the home network are refused, at the first address and at each redirect.
+     */
+    private fun fetchPublicImage(address: String): java.io.File? = runCatching {
+        val file = java.io.File(mediaDir, mediaName(address))
+        if (file.length() > 0) return@runCatching file
+        var next = address
+        repeat(4) {
+            val url = java.net.URL(next)
+            if (url.protocol != "https" || url.userInfo != null) return@runCatching null
+            val local = java.net.InetAddress.getAllByName(url.host).any { a ->
+                a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress || a.isAnyLocalAddress || a.isMulticastAddress ||
+                    (a is java.net.Inet6Address && (a.address[0].toInt() and 0xfe) == 0xfc) ||                         // fc00::/7
+                    (a is java.net.Inet4Address && (a.address[0].toInt() and 0xff) == 100 && (a.address[1].toInt() and 0xc0) == 64)  // 100.64/10
+            }
+            if (local) return@runCatching null
+            val open = (url.openConnection() as javax.net.ssl.HttpsURLConnection).apply { connectTimeout = 8000; readTimeout = 12000; instanceFollowRedirects = false }
+            try {
+                when (open.responseCode) {
+                    200 -> {
+                        val bytes = open.inputStream.use { it.readNBytes(6 * 1024 * 1024) }
+                        if (bytes.size <= 200) return@runCatching null
+                        val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
+                        if (size.outWidth <= 0) return@runCatching null                    // not a picture
+                        file.writeBytes(bytes); return@runCatching file
+                    }
+                    301, 302, 303, 307, 308 -> next = java.net.URL(url, open.getHeaderField("Location") ?: return@runCatching null).toString()
+                    else -> return@runCatching null
+                }
+            } finally { open.disconnect() }
+        }
+        null
+    }.getOrNull()
+    private val unhandled get() = getSharedPreferences("muse_unhandled", MODE_PRIVATE)
     private fun mediaName(path: String) = java.security.MessageDigest.getInstance("SHA-256").digest(path.trimStart('/').toByteArray()).joinToString("") { "%02x".format(it) }.take(24) + ".img"
     private val picturesShown = mutableSetOf<String>()
     /** Muse also writes a picture into its text, as Markdown with a sandbox: address. Take those out and show them. */
@@ -2186,7 +2876,10 @@ display.show_card and display.show_briefing work while an app is not running.
             bluetoothPage?.takeIf { it.view.isAttachedToWindow }?.start() }
         if (::screen.isInitialized && wokeFromStop) { wokeFromStop = false; screen.postDelayed({ screen.wake() }, 400) }
         stayAwake()
+        NetworkStatusView.viaPhone = { connected && connection?.viaTunnel == true }
+        ControlTray.linkKind = { if (connected && connection?.viaTunnel == true) 2 else if (ownNetwork()) 1 else if (gadgetReady) 2 else 0 }
         if (BuildConfig.DEMO) { networkStatus.showDemo(); showOfflineDemo(); return }
+        resumePhoneLink()
         networkStatus.start()
         if(!networkWatching) {
             networkWatching=true
@@ -2206,18 +2899,23 @@ display.show_card and display.show_briefing work while an app is not running.
             sensors.registerListener(shakeListener, it, SensorManager.SENSOR_DELAY_UI)
         }
         try {
+            // A token that has just arrived opens pairing by itself, so the owner goes straight to the phone.
+            val freshToken = java.io.File(filesDir, "pending-sdk-token").exists()
             store.importPendingToken()
+            if (freshToken && store.sdkToken() != null && store.credentials() == null) pairWhenSeen = true
+            if (freshToken && store.credentials() != null && !pairingRefused) freshTokenWaiting = true
             store.importPendingElevenLabs()
             if (store.credentials() == null) {
                 updateStatus("NOT PAIRED")
                 if (hasConversation) renderConversation()
                 else screen.showNotice(if (store.sdkToken() == null) "SDK token needed.\nThen pair with Muse on your phone."
-                    else if (simpleMode) "Swipe up → Settings → Pair with Muse."
                     else "Hold the empty background, choose Pair with Muse, then add a gadget on your phone.")
-                if (pairingRequested && getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.isEnabled) startPairing()
-            } else if(pairingRequested && repairPairingRequested) startPairing()
+                if (pairWhenSeen || pairingRequested && getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.isEnabled) startPairing()
+            } else if (freshToken && pairingRefused) { freshTokenWaiting = false; disconnect(); repairPairingRequested = true; startPairing() }
+            else if(pairingRequested && repairPairingRequested) startPairing()
             else if (connection == null && !repairPairingRequested) connect()
         } catch (_: Exception) { updateStatus("SECURE STORAGE ERROR"); screen.showNotice("Couldn't open the device credentials.") }
+        cancelBeat()
         if (asleepLink) { asleepLink = false; sleepLock?.takeIf { it.isHeld }?.release() }
         if (leftForCamera || cameraFromService) {
             leftForCamera = false; cameraFromService = false
@@ -2251,7 +2949,7 @@ display.show_card and display.show_briefing work while an app is not running.
         }
         history.add(turn); historyLoaded = true
         languageMode = LanguageMode(scene == "translate", InputLanguage.KOREAN, InputLanguage.JAPANESE)
-        quietMode = scene != "avatar-speaking"; refreshLanguageControls(); refreshQuickControls(); renderConversation()
+        voiceMode = if (scene != "avatar-speaking") 2 else 0; refreshLanguageControls(); refreshQuickControls(); renderConversation()
         status.text = "OFFLINE DEMO · SAMPLE DATA"
         scope.launch {
             historyStore.save(history)
@@ -2374,19 +3072,19 @@ display.show_card and display.show_briefing work while an app is not running.
         prefs.edit().putString("side_button_tap", order[(order.indexOf(prefs.getString("side_button_tap", "lock")) + 1).mod(order.size)]).apply()
     }
 
-    private fun sideDoubleTapLabel() = when (getSharedPreferences("gadget_ui", MODE_PRIVATE).getString("side_button_double_tap", "none")) {
-        "camera" -> "Camera"; "quiet" -> "Mute / unmute"; "notes" -> "Voice notes"; "tray" -> "Control tray"; else -> "Off"
+    private fun sideDoubleTapLabel() = when (getSharedPreferences("gadget_ui", MODE_PRIVATE).getString("side_button_double_tap", "call")) {
+        "call" -> "Muse call"; "camera" -> "Camera"; "quiet" -> "Mute / unmute"; "notes" -> "Voice notes"; "tray" -> "Control tray"; else -> "Off"
     }
 
     private fun cycleSideDoubleTap() {
-        val order = listOf("none", "camera", "quiet", "notes", "tray")
+        val order = listOf("call", "camera", "quiet", "notes", "tray", "none")
         val prefs = getSharedPreferences("gadget_ui", MODE_PRIVATE)
-        prefs.edit().putString("side_button_double_tap", order[(order.indexOf(prefs.getString("side_button_double_tap", "none")) + 1).mod(order.size)]).apply()
+        prefs.edit().putString("side_button_double_tap", order[(order.indexOf(prefs.getString("side_button_double_tap", "call")) + 1).mod(order.size)]).apply()
     }
 
     internal fun toggleMuteFromService() {
         toggleReplyMute()
-        if (::screen.isInitialized) screen.flashPill(if (quietMode) "Quiet mode on" else "Voice replies on", 3500)
+        if (::screen.isInitialized) screen.flashPill(when (voiceMode) { 1 -> "Unprompted replies muted"; 2 -> "Silent mode on"; else -> "All replies spoken" }, 3500)
     }
 
     internal fun runShortcut(shortcut: String) {
@@ -2397,8 +3095,174 @@ display.show_card and display.show_briefing work while an app is not running.
         }
     }
 
+    // ---- Phone link: the r1 as a Bluetooth gadget, with the phone as its speaker, microphone and way to Muse ----
+    private var phoneLink: PairingServer? = null
+    private var gadgetAudio: dev.cameronpak.muser1.gadget.GadgetAudio? = null
+    private var gadgetTicker: Job? = null
+    private var gadgetTalking = false
+    private var gadgetSpeaking = false
+    /** True when a phone is connected over the gadget link and has proved it is the owner's. */
+    private val gadgetReady get() = phoneLink?.gadget?.let { it.ready && it.proved } == true
+    private val phoneLinkOn get() = getSharedPreferences("gadget_ui", MODE_PRIVATE).getBoolean("phone_link", false)
+    private val staticBleAddress: Boolean by lazy {
+        dev.cameronpak.muser1.pairing.PhoneLinkBondPolicy.isStaticPublicAddress()
+    }
+    private val androidRpaBonding: Boolean
+        get() = getSharedPreferences("gadget_ui", MODE_PRIVATE).getBoolean("android_rpa_bonding", true)
+    private fun androidRpaBondingLabel() = when {
+        staticBleAddress -> "Not needed (static BLE address)"
+        androidRpaBonding -> "On (for Android phones)"
+        else -> "Off (for iPhone)"
+    }
+    private fun toggleAndroidRpaBonding() {
+        val ui = getSharedPreferences("gadget_ui", MODE_PRIVATE)
+        if (staticBleAddress) {
+            MuseAlertDialogBuilder(this).setTitle("Static BLE address active")
+                .setMessage("This R1 advertises a non-rotating public BLE address (${dev.cameronpak.muser1.pairing.PhoneLinkBondPolicy.LE_PRIVACY_PROP}=false), so iOS and Android reconnect without OS Bluetooth bonding.")
+                .setPositiveButton("Close", null).show()
+            return
+        }
+        if (androidRpaBonding) {
+            ui.edit().putBoolean("android_rpa_bonding", false).apply()
+            screen.refreshSettings()
+            return
+        }
+        MuseAlertDialogBuilder(this).setTitle("Android RPA bonding")
+            .setMessage("OS Bluetooth bonding lets unpatched Android phones follow rotating addresses, but breaks iOS reconnects. For iOS or bond-free Android, apply the static BLE address patch in docs/ble-public-address.md instead.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Turn on") { _, _ ->
+                ui.edit().putBoolean("android_rpa_bonding", true).apply()
+                screen.refreshSettings()
+            }.show()
+    }
+    private fun phoneLinkLabel() = when {
+        !phoneLinkOn -> "Off"
+        gadgetReady -> "On. Phone connected"
+        phoneLink == null -> "On. Not running"
+        staticBleAddress -> "On. Waiting (static BLE address)"
+        else -> "On. Waiting for your phone"
+    }
+    private fun ownNetwork(): Boolean = getSystemService(android.net.ConnectivityManager::class.java).let { cm ->
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true }
+    /** Ask the phone for the tunnel exactly while it is needed: the phone is there and this r1 has no network. */
+    private fun updateTunnel() { phoneLink?.gadget?.wantTunnel(gadgetReady && !ownNetwork()) }
+    private val tunnelInbox = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /** Settings, Phone link: switch the link on or off. Switching on asks for Bluetooth first when it is missing. */
+    private fun togglePhoneLink() {
+        val ui = getSharedPreferences("gadget_ui", MODE_PRIVATE)
+        if (phoneLinkOn) { ui.edit().putBoolean("phone_link", false).apply(); stopPhoneLink(); screen.refreshSettings(); return }
+        if (store.sdkToken() == null) { screen.showNotice("Install your SDK token securely over USB first."); return }
+        val needed = arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (needed.isNotEmpty()) { requestPermissions(needed.toTypedArray(), 3); return }
+        if (!getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.isEnabled) {
+            screen.flashPill("Turn Bluetooth on first", 4000); startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); return
+        }
+        ui.edit().putBoolean("phone_link", true).apply()
+        startGadgetLink()
+        screen.refreshSettings()
+        if (phoneLink != null) {
+            val bondHint = if (dev.cameronpak.muser1.pairing.PhoneLinkBondPolicy.shouldAutoBond(staticBleAddress, androidRpaBonding))
+                ", and accept the Bluetooth pairing on both."
+            else "."
+            screen.showNotice("Phone link is on.\n\nIn Muse on your phone, add a gadget and choose ${store.identity.gadgetName}.\n\nThen confirm here$bondHint")
+        }
+    }
+    private fun stopPhoneLink() { gadgetTicker?.cancel(); gadgetAudio?.close(); gadgetAudio = null; phoneLink?.close(); phoneLink = null; gadgetTalking = false }
+    /** Start the link if the owner switched it on and it is not running: at launch, and when Bluetooth comes back. */
+    private fun resumePhoneLink() {
+        // Not while another setup holds the Bluetooth server: one at a time.
+        if (!phoneLinkOn || phoneLink != null || pairing != null || store.sdkToken() == null) return
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED) return
+        if (!getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.isEnabled) return
+        startGadgetLink()
+    }
+    private fun startGadgetLink(fresh: Boolean = false) {
+        if (store.sdkToken() == null) { screen.showNotice("Install your SDK token securely over USB first."); return }
+        pairingWindow?.cancel(); pairing?.close(); pairing = null; stopPhoneLink()
+        var prompt: android.app.AlertDialog? = null
+        // fresh: a diagnostic. The r1 poses as a gadget Muse has never seen and stores nothing the phone sends, so the
+        // real pairing is untouched. It only shows whether a phone gets as far as handing over a token.
+        val identity = if (!fresh) store.identity else DeviceIdentity(ByteArray(6).also(java.security.SecureRandom()::nextBytes)
+            .also { it[0] = ((it[0].toInt() or 2) and 0xfe).toByte() }.joinToString(":") { "%02x".format(it.toInt() and 255) })
+        val server = PairingServer(this, identity, store::sdkToken, { credentials ->
+            if (fresh) { android.util.Log.i("Gadget", "fresh test: the phone handed over a token pair (not stored)"); false }
+            else try { store.save(credentials); runOnUiThread { repairPairingRequested = false; screen.clearNotice(); disconnect(); connect() }; true } catch (_: Exception) { false }
+        }, { value -> android.util.Log.i("Gadget", "setup: $value"); runOnUiThread {
+            stayAwake()
+            if (value == "confirm_required") {
+                prompt?.dismiss()
+                prompt = MuseAlertDialogBuilder(this).setTitle("Pair with Muse").setMessage("Your phone is asking to set up this r1.")
+                    .setPositiveButton("Confirm") { _, _ -> phoneLink?.press() }.setNegativeButton("Cancel") { _, _ -> phoneLink?.dismiss() }
+                    .setCancelable(false).show()
+            } else if (value == "auth_ok" || value.startsWith("error") || value.endsWith("failed")) prompt?.dismiss()
+        } }, if (fresh) ({ null }) else store::gadgetKey, if (fresh) ({ _ -> }) else store::saveGadgetKey, { getSystemService(android.os.BatteryManager::class.java).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) }, if (fresh) ({ null }) else store::credentials,
+            saveTokens = { access, refresh -> if (fresh) false else try {
+                val old = store.credentials()
+                if (old == null) false else { store.save(DeviceCredentials(old.deviceId, access, refresh, old.apiUrlV2, old.noiseHost))
+                    connection?.adopt(access, refresh); android.util.Log.i("Gadget", "token pair updated by the phone"); true }
+            } catch (_: Exception) { false } },
+            saveGadget = { credentials, proofKey, tokenOnly ->
+                if (fresh) {
+                    android.util.Log.i("Gadget", "fresh test: the phone handed over a token pair (not stored)")
+                    false
+                } else try {
+                    store.saveGadget(credentials, proofKey, tokenOnly)
+                    runOnUiThread { repairPairingRequested = false; disconnect(); connect() }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            })
+        val session = server.gadget!!
+        gadgetAudio?.close(); gadgetTicker?.cancel()
+        val audio = dev.cameronpak.muser1.gadget.GadgetAudio(session) { on -> android.util.Log.i("Gadget", "speaker $on"); runOnUiThread { stayAwake(); gadgetSpeaking = on
+            // While the reply plays, the avatar speaks; when it ends, it rests.
+            if (on) { gadgetTurnAt = android.os.SystemClock.elapsedRealtime(); updateStatus("MUSE IS SPEAKING") }
+            else { updateStatus("READY"); if (hasConversation) renderConversation() else screen.showIdle() } } }
+        gadgetAudio = audio
+        session.listener = object : dev.cameronpak.muser1.gadget.GadgetSession.Listener {
+            override fun proved(matched: Boolean) { android.util.Log.i("Gadget", "token proof matched=$matched"); if (matched) { runOnUiThread { screen.refreshSettings(); updateTunnel() }
+                if (dev.cameronpak.muser1.pairing.PhoneLinkBondPolicy.shouldAutoBond(staticBleAddress, androidRpaBonding)) {
+                    scope.launch { delay(1500); server.bond() }
+                } else {
+                    android.util.Log.i("Gadget", "bluetooth: bond skipped (staticPublic=$staticBleAddress, rpaBonding=$androidRpaBonding)")
+                }
+                // The phone link is up: clear a Wi-Fi failure notice, since talking works again.
+                runOnUiThread { if (!connected) { updateStatus("READY"); if (hasConversation) renderConversation() else screen.showIdle() } } } }
+            override fun ready() { android.util.Log.i("Gadget", "phone session ready"); runOnUiThread { screen.refreshSettings() } }
+            override fun tunnelOpened() { android.util.Log.i("Gadget", "tunnel open"); runOnUiThread {
+                // Leave a direct attempt that cannot succeed, and connect through the phone.
+                if (!connected && !ownNetwork()) { connection?.close(); connection = null; reconnectJob?.cancel(); reconnectJob = null; connect() } } }
+            override fun tunnelClosed(state: Int) { android.util.Log.i("Gadget", "tunnel closed, state $state")
+                val through = connection; tunnelInbox.execute { if (through?.viaTunnel == true) through.tunnelLost() } }
+            // Off the Bluetooth thread, and in order: the connection takes its own lock to handle a message.
+            override fun tunnelMessage(message: ByteArray) { val through = connection; tunnelInbox.execute { if (through?.viaTunnel == true) through.tunnelMessage(message) } }
+            override fun ended() { android.util.Log.i("Gadget", "phone session ended"); runOnUiThread { gadgetTalking = false; screen.refreshSettings(); if (!connected) updateStatus(if (reconnectAttempt < 3) "CONNECTING" else "CONNECTION FAILED") } }
+            override fun assistantState(state: Int) { android.util.Log.i("Gadget", "assistant state $state"); runOnUiThread { stayAwake()
+                // The same screen states a Wi-Fi turn uses, so the avatar thinks and rests the same way.
+                // Thinking is the avatar's own thinking animation, as on Wi-Fi: no "Working" pill, which is for long tasks.
+                when (state) { 2 -> updateStatus("SENDING VOICE NOTE")
+                    3 -> if (!gadgetSpeaking) updateStatus("SENDING VOICE NOTE")
+                    else -> { if (!gadgetSpeaking) { updateStatus("READY"); if (hasConversation) renderConversation() else screen.showIdle() }
+                        if (state == 5) screen.flashPill("The phone could not reach Muse", 4000) } } } }
+            override fun capture(on: Boolean) { android.util.Log.i("Gadget", "microphone $on"); audio.capture(on) }
+            override fun playStart(frameBytes: Int) { audio.playStart(frameBytes) }
+            override fun playData(frames: ByteArray) { audio.playData(frames) }
+            override fun playStop(keep: Boolean) { android.util.Log.i("Gadget", "reply stop keep=$keep"); audio.playStop(keep) }
+            override fun playQueued() = audio.queued()
+        }
+        val started = server.start()
+        android.util.Log.i("Gadget", "link started=$started")
+        if (started) phoneLink = server else { gadgetTicker?.cancel(); audio.close(); gadgetAudio = null }
+    }
+
     private fun startPairing() {
         if (store.sdkToken() == null) { screen.showNotice("Install your SDK token securely over USB first."); return }
+        // With the phone link on, the r1 is always open to a setup from the owner's phone: one Bluetooth server, not two.
+        if (phoneLink != null) { repairPairingRequested = false
+            screen.showNotice("In Muse on your phone, add a gadget.\n\nChoose ${store.identity.gadgetName}, then confirm here."); return }
         if (store.credentials() != null && !repairPairingRequested) { connect(); return }
         pairingRequested = true
         val needed = arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)
@@ -2415,7 +3279,7 @@ display.show_card and display.show_briefing work while an app is not running.
                 store.save(credentials)
                 runOnUiThread {
                     pairingConfirmDialog?.dismiss(); pairingConfirmDialog = null
-                    repairPairingRequested = false; disconnect(); connect()
+                    repairPairingRequested=false;pairingRefused=false;freshTokenWaiting=false;pairWhenSeen=false;screen.clearNotice();disconnect();connect()
                 }
                 true
             } catch (_: Exception) { false }
@@ -2469,7 +3333,7 @@ display.show_card and display.show_briefing work while an app is not running.
                 }
                 if (store.credentials() != null && !repairPairingRequested) return@launch
                 pairingConfirmDialog?.dismiss(); pairingConfirmDialog = null
-                pairing?.close(); pairing = null; repairPairingRequested = false
+                pairing?.close(); pairing = null; repairPairingRequested = false; pairWhenSeen = false
                 if (pairingWindowsLeft > 0) { updateStatus("REOPENING PAIRING"); startPairing() }
                 else updateStatus("PAIRING CLOSED")
             }
@@ -2488,6 +3352,8 @@ display.show_card and display.show_briefing work while an app is not running.
             runOnUiThread {
                 if(!networkWatching || foreground!==this@MainActivity || network==lastValidatedNetwork)return@runOnUiThread
                 lastValidatedNetwork=network
+                // Its own network is back: leave the phone's tunnel and connect directly, which carries more.
+                if (connection?.viaTunnel == true) { phoneLink?.gadget?.wantTunnel(false); disconnect(); connect(); return@runOnUiThread }
                 if(!connected && connection==null) { reconnectAttempt=0;scheduleReconnect() }
             }
         }
@@ -2507,6 +3373,7 @@ display.show_card and display.show_briefing work while an app is not running.
         // Only stage names, HTTP codes and exception class names; never URLs, bodies or credentials.
         val safe=value.takeIf { it.matches(Regex("[A-Za-z0-9_]+")) } ?: "unknown"
         android.util.Log.i("MuseR1","connect: $safe")
+        if (safe == "gadget_unpaired") runOnUiThread { forgetPairing() }
         if(safe=="account_start")connectionDiagnostics.clear()
         connectionDiagnostics.add(safe)
         if(connectionDiagnostics.size>20)connectionDiagnostics.removeAt(0)
@@ -2520,29 +3387,42 @@ display.show_card and display.show_briefing work while an app is not running.
         if(BuildConfig.DEMO)return
         if (connection != null || repairPairingRequested) return
         val credentials = store.credentials() ?: return
+        // With no network of its own, this r1 asks the owner's phone to carry its Muse session, and connects through
+        // that once it is open. With a network, it connects directly, and the phone carries nothing but voice.
+        updateTunnel()
+        val tunnelSession = phoneLink?.gadget
+        val overTunnel = tunnelSession?.tunnelOpen == true && !ownNetwork()
         lateinit var current: MuseConnection
-        current = MuseConnection(credentials, store.sdkToken(), store::save,
+        current = MuseConnection(credentials, store.sdkToken(), { fresh -> store.save(fresh); phoneLink?.dropPhone() },
             { value -> runOnUiThread {
                 if (connection !== current) return@runOnUiThread
                 // While the Muse machine is asleep, keep that message steady between retries.
                 if (!(museAsleep && value in setOf("Connecting", "Disconnected", "Connection lost"))) updateStatus(value.uppercase())
                 if (value == "Disconnected" || value == "Connection lost") {
+                    // While the device sleeps: a link that was up is brought back at once, a failed attempt waits for the next beat.
+                    val lost = SleepLink.lost(dark = asleepLink && !phoneLinkOn, wasUp = connected)
+                    if (lost.awakeMs > 0) sleepLock?.acquire(lost.awakeMs)
                     // A closed transport must not block connect() after the network recovers.
                     connection=null;connected=false
+                    spaceLookup?.results?.complete(null)
                     stopContinuous(false);finishRecording(false)
                     sending=false;replySpeechStopped=true;speech.stop();sendJob?.cancel();turnTimeout?.cancel();transcriptFetch?.cancel()
                     transcriptPending=false
                     endBriefingRequest("Connection lost. Pull down or tap to retry.")
                     screen.refreshSettings()
                     if(hasConversation)renderConversation()
-                    if(current.pairingRejected) {
+                    if(current.pairingRejected) pairingRefused = true
+                    if(current.pairingRejected && freshTokenWaiting) {
+                        freshTokenWaiting = false
+                        screen.post { disconnect(); repairPairingRequested = true; startPairing() }
+                    } else if(current.pairingRejected) {
                         screen.showNotice(if (simpleMode) funText("Muse 인증을 다시 연결해야 합니다.\n위로 밀어 설정에서 ‘Muse 다시 페어링’을 선택하세요.",
                             "Museの再ペアリングが必要です。\n上にスワイプして設定から再ペアリングしてください。",
                             "Muse pairing expired.\nSwipe up → Settings → Pair with Muse again.")
                         else funText("Muse 인증을 다시 연결해야 합니다.\n빈 배경을 길게 누르고 ‘Muse 다시 페어링’을 선택하세요.\n대화 기록과 음성 설정은 유지됩니다.",
                             "Museの再ペアリングが必要です。\n背景を長押しして「Museと再ペアリング」を選んでください。履歴と音声設定は保持されます。",
                             "Muse pairing needs renewal.\nHold the background and choose Pair with Muse again. History and voice settings are preserved."))
-                    } else scheduleReconnect(current.authenticationRejected)
+                    } else if (lost.retryNow) scheduleReconnect(current.authenticationRejected)
                 }
             } },
             { id, text, done -> runOnUiThread {
@@ -2561,6 +3441,8 @@ display.show_card and display.show_briefing work while an app is not running.
             onExtra = { kind, data -> runOnUiThread { if (connection === current) receiveExtra(current, kind, data) } },
             onClock = { requestId, command, params -> runOnUiThread { if (connection === current) museClock(current, requestId, command, params) } },
             onCommand = { requestId, command, params -> runOnUiThread { if (connection === current) museCommand(current, requestId, command, params) } },
+            onCallUser = { id, text -> runOnUiThread { if (connection === current) receiveCallUser(id, text) } },
+            onCall = { ownCall(5_000) },
             onOptions = { messageId, widgetId, labels -> val dark = asleepLink; runOnUiThread { wakeScreen() }; screen.postDelayed({
                 if (connection !== current) return@postDelayed
                 stayAwake()
@@ -2570,7 +3452,10 @@ display.show_card and display.show_briefing work while an app is not running.
                         .put("kind", "options_widget").put("widget_id", widgetId).put("message_id", messageId)
                         .put("option_index", index).put("interaction_id", java.util.UUID.randomUUID().toString()))
                 }
-            }, if (dark) 1500L else 0L) })
+            }, if (dark) 1500L else 0L) },
+            tunnel = if (overTunnel) ({ message -> tunnelSession?.tunnelSend(message) == true }) else null,
+            tunnelMax = { tunnelSession?.tunnelMax ?: 0 },
+            onOwnTurnAcked = { id -> runOnUiThread { rememberOwnTurnId(id) } })
         lastOwnSendAt = 0L; lastForeignUserAt = 0L; lastForeignUserSeq = 0L; lastOwnUserSeq = 0L
         current.seedOwnUserIds(ownUserTurnIds)
         connection = current
@@ -2590,6 +3475,7 @@ display.show_card and display.show_briefing work while an app is not running.
                 maybeShowWalkthrough()
                 // Check now, then every few minutes while connected. A changed avatar shows up by itself.
                 avatarSyncJob?.cancel()
+                scope.launch(Dispatchers.IO) { UpdateCheck.run(applicationContext)?.let { version -> runOnUiThread { screen.flashPill("Update $version is out. See Settings", 8000) } } }
                 avatarSyncJob = scope.launch(Dispatchers.IO) {
                     while (isActive && connection === current) {
                         AvatarSync.sync(applicationContext, current) { runOnUiThread { screen.refreshAvatar() } }
@@ -2607,8 +3493,8 @@ display.show_card and display.show_briefing work while an app is not running.
                         updateStatus("MUSE IS ASLEEP")
                         if (!hasConversation) screen.showNotice("Your Muse is asleep.\n\nOpen Muse on your phone to wake it. This r1 keeps trying and connects by itself.")
                     } else if (reconnectAttempt < 3) updateStatus("CONNECTING")
-                    else { updateStatus("CONNECTION FAILED"); screen.showNotice(if (simpleMode) "Couldn't connect to Muse.\nStill trying. Swipe up → Settings for Wi-Fi." else "Couldn't connect to Muse.\n\nStill trying. Hold the empty background to check Wi-Fi.") }
-                    scheduleReconnect()
+                    else { updateStatus("CONNECTION FAILED"); if (!gadgetReady) screen.showNotice(if (simpleMode) "Couldn't connect to Muse.\nStill trying. Swipe up → Settings for Wi-Fi." else "Couldn't connect to Muse.\n\nStill trying. Hold the empty background to check Wi-Fi.") }
+                    if (SleepLink.lost(dark = asleepLink && !phoneLinkOn, wasUp = false).retryNow) scheduleReconnect()
                 }
             }
         }
@@ -2659,6 +3545,14 @@ display.show_card and display.show_briefing work while an app is not running.
     internal val hasPlayback get() = speech.hasPlayback
 
     internal fun beginSideButtonRecording(pressedAt: Long = android.os.SystemClock.uptimeMillis()): Boolean {
+        if (inCall) return false          // the call has the microphone
+        // Wi-Fi to Muse comes first: it carries cards, pictures and text. The phone link takes over when it is down.
+        // Voice over the phone link is quicker than a recording sent through the tunnel, so a turn still goes that way.
+        if (gadgetReady && (!connected || connection?.viaTunnel == true) && !recording) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return false
+            stopReplySpeech(); gadgetTalking = true; gadgetTurnAt = android.os.SystemClock.elapsedRealtime()
+            android.util.Log.i("Gadget", "talk down"); stayAwake(); phoneLink?.gadget?.talkDown(); updateStatus("LISTENING"); return true
+        }
         if (gadgetApps.isRunning) {
             sideButtonAppControl = true
             gadgetApps.onButton(
@@ -2685,6 +3579,7 @@ display.show_card and display.show_briefing work while an app is not running.
     }
 
     internal fun finishSideButtonRecording(send: Boolean) {
+        if (gadgetTalking) { gadgetTalking = false; android.util.Log.i("Gadget", "talk up"); phoneLink?.gadget?.talkUp(); updateStatus("SENDING VOICE NOTE"); return }
         if (sideButtonAppControl) {
             sideButtonAppControl = false
             window.decorView.removeCallbacks(sideButtonAppExit)
@@ -2773,26 +3668,37 @@ display.show_card and display.show_briefing work while an app is not running.
         turnTimeout = scope.launch { delay(300_000); if (sending) timeoutTurn() }
     }
 
-    private fun showComposer(preset: String? = null, plainConversation: Boolean = false, photo: PhotoQuestion.Request? = null) {
+    private fun showComposer(
+        preset: String? = null,
+        plainConversation: Boolean = false,
+        photo: PhotoQuestion.Request? = null,
+        spaceBuild: Boolean = false,
+    ) {
         if (recording || sending || !historyLoaded || composer != null) {
             screen.showNotice(UiText.text(this, "현재 작업이 끝난 뒤 입력해 주세요.", "処理が終わってから入力してください。", "Wait for the current turn to finish.")); return
         }
         stopContinuous(); speech.stop()
         val input = android.widget.EditText(this).apply {
-            setText(preset ?: typedDraft); setSelection(text.length)
-            hint = UiText.text(this@MainActivity, "Muse에게 물어보세요", "Museに質問してください", "Ask Muse")
+            setText(preset ?: if (spaceBuild) "" else typedDraft); setSelection(text.length)
+            hint = if (spaceBuild) tr("Describe the Space you want")
+                else UiText.text(this@MainActivity, "Muse에게 물어보세요", "Museに質問してください", "Ask Muse")
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             filters = arrayOf(android.text.InputFilter.LengthFilter(if(photo == null) 4000 else 1000))
             minLines = 2; maxLines = 4; textSize = 16f
         }
+        val title = when {
+            spaceBuild -> tr("Build for R1")
+            photo != null -> UiText.text(this, "사진에 이어 질문", "写真に続けて質問", "Follow up on photo")
+            else -> UiText.text(this, "글로 대화", "文字で会話", "Type a message")
+        }
         val dialog = MuseAlertDialogBuilder(this)
-            .setTitle(if (photo == null) UiText.text(this, "글로 대화", "文字で会話", "Type a message") else UiText.text(this, "사진에 이어 질문", "写真に続けて質問", "Follow up on photo"))
+            .setTitle(title)
             .setView(input)
             .setNeutralButton(UiText.text(this, "입력 언어", "入力言語", "Language"), null)
             .setNegativeButton(UiText.text(this, "닫기", "閉じる", "Close"), null)
             .setPositiveButton(UiText.text(this, "보내기", "送信", "Send"), null).create()
         composer = dialog
-        dialog.setOnDismissListener { typedDraft = input.text.toString(); composer = null }
+        dialog.setOnDismissListener { if (!spaceBuild) typedDraft = input.text.toString(); composer = null }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 input.requestFocus()
@@ -2801,11 +3707,19 @@ display.show_card and display.show_briefing work while an app is not running.
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val message = input.text.toString().trim()
                 if (message.isBlank()) { input.error = UiText.text(this, "내용을 입력해 주세요", "内容を入力してください", "Enter a message"); return@setOnClickListener }
-                if (((!connected || connection == null) && LocalClockCommand.parse(message,languageMode.interpreting)==null && ReminderCommand.parse(message,languageMode.interpreting)==null) || sending || recording) {
+                val needsMuse = spaceBuild || (LocalClockCommand.parse(message, languageMode.interpreting) == null &&
+                    ReminderCommand.parse(message, languageMode.interpreting) == null)
+                if (((!connected || connection == null) && needsMuse) || sending || recording) {
                     input.error = UiText.text(this, "Muse 연결 후 다시 보내 주세요", "Muse接続後に再度送信してください", "Connect to Muse before sending"); return@setOnClickListener
                 }
-                if (photo == null) sendTypedMessage(message, plainConversation)
-                else { PhotoQuestion.pending = photo.copy(question = message.take(1000)); sendPendingPhoto() }
+                when {
+                    spaceBuild -> {
+                        screen.hideOverlay()
+                        sendTypedMessage(message, plainConversation = true, outgoingMessage = SpaceLookup.buildPrompt(message))
+                    }
+                    photo == null -> sendTypedMessage(message, plainConversation)
+                    else -> { PhotoQuestion.pending = photo.copy(question = message.take(1000)); sendPendingPhoto() }
+                }
                 input.setText(""); dialog.dismiss()
             }
             input.requestFocus()
@@ -2869,15 +3783,26 @@ display.show_card and display.show_briefing work while an app is not running.
         }
     }
 
-    private fun sendTypedMessage(message: String, plainConversation: Boolean = false, origin: org.json.JSONObject? = null) {
+    private fun sendTypedMessage(
+        message: String,
+        plainConversation: Boolean = false,
+        origin: org.json.JSONObject? = null,
+        outgoingMessage: String? = null,
+        onResult: ((Boolean) -> Unit)? = null,
+    ) {
         // A tap from the briefing page starts a normal turn; abandon any pending briefing request
         // and stop its send, so two sendChat streams cannot race over the reply tracker.
         if (briefingRequestActive) {
             sendJob?.cancel()
             endBriefingRequest()
         }
-        if (funModes.mode!="practice" && !plainConversation && handleLocalClock(message, false)) return
-        val current = connection ?: return
+        if (recording || (sending && !briefingRequestActive)) {
+            screen.showNotice(UiText.text(this, "현재 작업이 끝난 뒤 입력해 주세요.", "処理が終わってから入力してください。", "Wait for the current turn to finish."))
+            onResult?.invoke(false)
+            return
+        }
+        if (funModes.mode!="practice" && !plainConversation && handleLocalClock(message, false)) { onResult?.invoke(true); return }
+        val current = connection ?: run { onResult?.invoke(false); return }
         activeLanguageMode = if (plainConversation) languageMode.copy(interpreting = false) else languageMode
         localTranscript = true
         replySpeechStopped=false
@@ -2888,10 +3813,14 @@ display.show_card and display.show_briefing work while an app is not running.
         updateStatus(UiText.text(this, "Muse에 전송 중", "Museに送信中", "Sending to Muse"))
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         startReplyWaiting()
-        val payload = if(funModes.mode=="practice" && !plainConversation) practicePayload(message) else activeLanguageMode.message(message)
+        val payload = outgoingMessage ?: if (funModes.mode == "practice" && !plainConversation) practicePayload(message)
+            else activeLanguageMode.message(message)
         sendJob = scope.launch {
-            try { withContext(Dispatchers.IO) { current.sendText(payload, origin) } }
-            catch (error: Exception) {
+            try {
+                withContext(Dispatchers.IO) { current.sendText(payload, origin) }
+                onResult?.invoke(true)
+            } catch (error: Exception) {
+                onResult?.invoke(false)
                 currentCoroutineContext().ensureActive()
                 if (connection === current) {
                     sending = false; replySpeechStopped = true; speech.stop(); turnTimeout?.cancel()
@@ -3028,9 +3957,10 @@ display.show_card and display.show_briefing work while an app is not running.
 
     private fun disconnect() {
         reconnectJob?.cancel();reconnectJob=null;reconnectAttempt=0
+        spaceLookup?.results?.complete(null)
         continuous = false; resumeListening?.cancel(); sendJob?.cancel()
         if (recording) finishRecording(false)
-        connected = false; sending = false; museBusy = false; replySpeechStopped=true; speech.stop(); turnTimeout?.cancel(); transcriptFetch?.cancel()
+        connected = false; sending = false; museBusy = false; replySpeechStopped=true; speech.stop(); turnTimeout?.cancel(); transcriptFetch?.cancel(); gadgetTalking = false
         lastOwnSendAt = 0L; lastForeignUserAt = 0L; lastForeignUserSeq = 0L; lastOwnUserSeq = 0L
         transcriptPending = false
         endBriefingRequest("Connection lost. Pull down or tap to retry.")
@@ -3068,6 +3998,9 @@ display.show_card and display.show_briefing work while an app is not running.
     }
     override fun onStop() {
         wokeFromStop = true
+        // Nothing is seen from here on. A clip left looping keeps the video hardware busy, and that alone stops
+        // the device from sleeping (the kernel names mdp_lock as what aborted every suspend).
+        if (::screen.isInitialized) screen.restVideo(true)
         settingsDialog?.dismiss()
         quickDialog?.dismiss()
         composer?.dismiss()
@@ -3086,13 +4019,17 @@ display.show_card and display.show_briefing work while an app is not running.
         if (dark) {
             asleepLink = true
             if (sleepLock == null) sleepLock = getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "muser1:link").apply { setReferenceCounted(false) }
-            sleepLock?.acquire(12 * 60 * 60_000L)
+            // The lock is held only long enough to finish what is under way; a beat looks after the
+            // link while the device sleeps (SleepLink). The phone link, when present, keeps it as before.
+            if (phoneLinkOn) sleepLock?.acquire(12 * 60 * 60_000L)
+            else { sleepLock?.acquire(SleepLink.RECONNECT_AWAKE_MS); scheduleBeat() }
             dimJob?.cancel()
             if (connection == null) scheduleReconnect()
         } else if (!camera) { disconnect(); scope.coroutineContext.cancelChildren() }
         super.onStop()
     }
     override fun onDestroy() {
+        stopPhoneLink(); cancelBeat()
         if (Build.VERSION.SDK_INT >= 33) backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         sleepLock?.takeIf { it.isHeld }?.release(); settingsDialog?.dismiss();pairingConfirmDialog?.dismiss();clockDialog?.dismiss();speech.close(); scope.cancel(); super.onDestroy()
     }
@@ -3101,6 +4038,7 @@ display.show_card and display.show_briefing work while an app is not running.
         clockPanel?.permissionResult(code,results)
         if (::screen.isInitialized && results.isNotEmpty()) screen.onTodayPermissionResult(code)
         if (code == 2 && results.all { it == PackageManager.PERMISSION_GRANTED }) startPairing()
+        if (code == 3 && results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) togglePhoneLink()
     }
 
     companion object {

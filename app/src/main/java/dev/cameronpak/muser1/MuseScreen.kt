@@ -38,18 +38,32 @@ internal class MuseScreen(
     /** Plain gadget look. Touch the avatar to pet it; the side button talks. */
     var simple = false
         set(value) {
-            field = value; avatarVideo.clipToOutline = !value; keepScreenOn = value; styleConversation()
+            field = value; shapeVideo(); keepScreenOn = value; readChatStyle()
             contentDescription = museContentDescription()
             if (value && isAttachedToWindow && !summaryPanelReady) post(warmSummary)
             requestLayout()
         }
+    /** The avatar's clip has a pale backdrop of its own (no dark copy on offer): shown in a circle, not as a box. */
+    var paleBackdrop = context.getSharedPreferences("avatar_sync", Context.MODE_PRIVATE).getBoolean("pale_backdrop", false)
+    /** The owner's choice: how much of a pale clip's side the circle leaves out, as a fraction. */
+    private val cut get() = context.getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getInt("avatar_cut", 0).coerceIn(0, 50) / 100f
+    /** Pauses the avatar clip while nothing can be seen, and starts it again. */
+    fun restVideo(resting: Boolean) { avatarVideo.resting = resting }
+    fun shapeVideo() {
+        avatarVideo.radius = if (simple && paleBackdrop) context.getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getInt("avatar_shape", 50).coerceIn(0, 50) / 100f else if (inCorner) .5f else .24f
+        avatarVideo.cut = if (simple && paleBackdrop) cut else 0f
+        avatarVideo.clipToOutline = !simple || paleBackdrop || inCorner
+        requestLayout()
+    }
     /** Conversation page as bubbles, edge to edge. */
     private fun styleConversation() {
         if (!simple) return
-        message.gravity = Gravity.CENTER_HORIZONTAL
-        message.setPadding(dp(20), dp(54), dp(20), dp(15))
+        message.gravity = if (sides) Gravity.START else Gravity.CENTER_HORIZONTAL
+        // The first message starts under the Muse in the corner, so nothing is hidden with the page at its top.
+        if (sides) message.setPadding(dp(20), maxOf(dp(54), ChatLayout.avatar(resources.displayMetrics.widthPixels, dp(16)).side + dp(26)), dp(20), dp(15))
+        else message.setPadding(dp(20), dp(54), dp(20), dp(15))
         message.typeface = MuseTheme.sans
-        scroll.setPadding(dp(8), 0, dp(8), (min(resources.displayMetrics.widthPixels * .32f, resources.displayMetrics.heightPixels * .25f)).toInt() + dp(4))
+        scroll.setPadding(dp(8), 0, dp(8), if (sides) dp(12) else (min(resources.displayMetrics.widthPixels * .32f, resources.displayMetrics.heightPixels * .25f)).toInt() + dp(4))
     }
     // The conversation opens when words arrive and closes back to the Muse.
     // Overlays are full-screen pages: the music card, the Bluetooth page.
@@ -75,6 +89,10 @@ internal class MuseScreen(
         current?.let { removeView(it) }
         dismiss?.invoke()
     }
+    fun hideOverlay(view: View) { if (overlay === view) hideOverlay() }
+    fun clearNotice() { if (simple) captionNote("") }
+    /** Real voice levels on a call: microphone first, Muse's voice second. Null uses the drawn rhythm. */
+    var voiceLevels: (() -> FloatArray)? = null
     /** Now playing, for the pill and the player card. */
     val music = MusicWatch(context) { musicChanged(); musicCard?.invalidate(); invalidate() }
     // The pill goes 20 s after a pause, or at once on a swipe. It comes back when music plays,
@@ -137,7 +155,9 @@ internal class MuseScreen(
         }
         if (tumbleStart == 0L) for (view in listOf<View>(avatarVideo, avatar)) {
             view.animate().cancel()
+            // Shrinks toward the bottom edge: the clip ends at the screen's bottom, and a centred shrink would show that cut.
             view.animate().scaleX(if (on) .62f else 1f).scaleY(if (on) .62f else 1f).alpha(if (on) .72f else 1f)
+                .translationY(if (on) view.height * .19f else 0f)
                 .setDuration(MuseTheme.Motion.SLOW.toLong()).setInterpolator(DecelerateInterpolator()).start()
         }
         invalidate()
@@ -166,12 +186,19 @@ internal class MuseScreen(
         holdChat(if (working) 7000 else 22000)
     }
     private fun chatAvatar() {
-        val show = page != -1 || atBottom()
+        val show = sides || page != -1 || atBottom() // in its corner the Muse does not have to make room for the text
         if (show == avatarShown) return
         avatarShown = show
         for (view in listOf<View>(avatar, avatarVideo)) { view.animate().cancel(); view.animate().alpha(if (show) 1f else 0f).setDuration(MuseTheme.Motion.QUICK.toLong()).start() }
     }
     private var avatarShown = true
+    private var inCorner = false
+    /** Conversation style (Settings > Display > Conversation). Charm: centred bubbles, Muse at the bottom. Sides: bubbles left and right, Muse in the top right corner. */
+    private var sides = false
+    fun readChatStyle() {
+        sides = simple && context.getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getString("chat_style", "charm") == "sides"
+        styleConversation(); requestLayout(); invalidate()
+    }
     private var lastPet = 0L
     private var touchStartX = 0f
     private var touchStartY = 0f
@@ -276,12 +303,14 @@ internal class MuseScreen(
         it.soundOn = { isSoundOn() }; it.onControls = { onControls() }; it.visibility = View.GONE } }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     var settingsRows: () -> List<SettingsRow> = { emptyList() }
+    var settingsChoices: (String) -> SettingsChoice? = { null }
     var onVoiceNote: (ByteArray) -> Unit = {}
     var onDiscardQueuedNotes: () -> Unit = {}
     private var voiceNotesReady = false
     var queuedNotesCount: Int = 0
         set(value) { if (field != value) { field = value; if (voiceNotesReady) voiceNotes.queuedCount = value; invalidate() } }
     var onOpenLink: (String) -> Unit = {}
+    var onSpaces: () -> Unit = {}
     /** What Muse says it is doing now, next to the task timer. */
     var activityNote: String = ""
         set(value) { if (field != value) { field = value; invalidate() } }
@@ -300,7 +329,7 @@ internal class MuseScreen(
     var onRefreshBriefing: () -> Unit = {}
     var onAskBriefingItem: (BriefingItem) -> Unit = {}
     var onUpdateBriefingItem: (BriefingItem) -> Unit = {}
-    private val settingsPanel by lazy { SettingsPanel(context, themeAccentBright, { settingsRows() }, { setPage(0) }).also { it.visibility = View.GONE } }
+    private val settingsPanel by lazy { SettingsPanel(context, themeAccentBright, { settingsRows() }, { setPage(0) }, paged = true, choices = { settingsChoices(it) }).also { it.visibility = View.GONE } }
     private val voiceNotes by lazy { VoiceNotes(context).also { voiceNotesReady = true; it.onBack = { setPage(0) }; it.onDone = { wav -> setPage(0); onVoiceNote(wav) }; it.onDiscardQueued = { onDiscardQueuedNotes() }; it.queuedCount = queuedNotesCount; it.visibility = View.GONE } }
     private val summaryPanel by lazy {
         SummaryPanel(
@@ -477,6 +506,7 @@ internal class MuseScreen(
             MuseTheme.haptic(this, MuseTheme.Haptic.TAP)
             toys.exitGame(); return true
         }
+        if (page == 2 && settingsPanel.handleBack()) return true
         if (page in 1..3) {
             setPage(0); return true
         }
@@ -687,10 +717,12 @@ internal class MuseScreen(
 
         val laidSize = avatar.width.toFloat()
         if (laidSize > 0f) {
+            val laidCenterX = avatar.left + laidSize / 2f
             val laidCenterY = avatar.top + laidSize / 2f
             val musePush = if (caption.text.isNotBlank()) 1f else 0f
             val museBox = avatarBoxFor(w, h, musePush, 0f)
             val museSize = museBox[0].toFloat()
+            val museCenterX = museBox[2] + museSize / 2f
             val museCenterY = museBox[1] + museSize / 2f
             val scale: Float
             val tx: Float
@@ -699,7 +731,7 @@ internal class MuseScreen(
             val avatarCompact: Float
             if (pagePos >= 0f) {
                 scale = museSize / laidSize
-                tx = -pagePos * w
+                tx = -pagePos * w + museCenterX - laidCenterX
                 ty = museCenterY - laidCenterY
                 alpha = 1f
                 avatarCompact = 0f
@@ -707,19 +739,23 @@ internal class MuseScreen(
                 val t = (-pagePos).coerceIn(0f, 1f)
                 val overX = if (pagePos < -1f) (-1f - pagePos) * w else 0f
                 val targetSize: Float
+                val targetCenterX: Float
                 val targetCenterY: Float
                 if (conversation) {
                     val chatBox = avatarBoxFor(w, h, 0f, 1f)
                     val chatSize = chatBox[0].toFloat()
+                    val chatCenterX = chatBox[2] + chatSize / 2f
                     val chatCenterY = chatBox[1] + chatSize / 2f
                     targetSize = museSize + (chatSize - museSize) * t
+                    targetCenterX = museCenterX + (chatCenterX - museCenterX) * t
                     targetCenterY = museCenterY + (chatCenterY - museCenterY) * t
                 } else {
                     targetSize = museSize
+                    targetCenterX = museCenterX
                     targetCenterY = museCenterY
                 }
                 scale = targetSize / laidSize
-                tx = overX
+                tx = overX + targetCenterX - laidCenterX
                 ty = targetCenterY - laidCenterY
                 alpha = if (chatAvatarVisibleAtRest) 1f else (1f - t).coerceIn(0f, 1f)
                 avatarCompact = if (conversation) t else 0f
@@ -847,7 +883,7 @@ internal class MuseScreen(
         } else if (toys.parent != null) toys.visibility = View.GONE
         if (page == 2) {
             if (settingsPanel.parent == null) addView(settingsPanel, indexOfChild(volume))
-            settingsPanel.rebuild(); settingsPanel.scrollToTop(); settingsPanel.visibility = View.VISIBLE; rise(settingsPanel)
+            settingsPanel.start(); settingsPanel.scrollToTop(); settingsPanel.visibility = View.VISIBLE; rise(settingsPanel)
         } else if (settingsPanel.parent != null) settingsPanel.visibility = View.GONE
         if (page == 3) {
             if (voiceNotes.parent == null) addView(voiceNotes, indexOfChild(volume))
@@ -1311,13 +1347,19 @@ internal class MuseScreen(
         tray.accent = themeAccentBright
         tray.soundOn = { isSoundOn() }
         tray.onDismiss = { closeTray() }
-        tray.items = listOf(
-            ControlTray.Item("camera") { closeTray(); onCamera() },
-            ControlTray.Item("notes") { closeTray(); setPage(3) },
-            ControlTray.Item("chat") { closeTray(); setPage(-1) },
-            ControlTray.Item("toys") { closeTray(); setPage(1) },
-            ControlTray.Item("settings") { closeTray(); setPage(2) })
+        trayActions = mapOf<String, () -> Unit>(
+            "camera" to { closeTray(); onCamera() }, "notes" to { closeTray(); setPage(3) }, "chat" to { closeTray(); setPage(-1) },
+            "spaces" to { closeTray(); onSpaces() }, "toys" to { closeTray(); setPage(1) }, "settings" to { closeTray(); setPage(2) })
+        fillTray(tray)
     } }
+    private var trayActions = emptyMap<String, () -> Unit>()
+    /** The buttons the owner left on in Settings > Display > Tray buttons, in their order; read again each time the tray opens. */
+    private fun fillTray(tray: ControlTray) {
+        val prefs = context.getSharedPreferences("gadget_ui", Context.MODE_PRIVATE)
+        val hidden = prefs.getStringSet("tray_hidden", emptySet()).orEmpty()
+        val order = TrayItems.order(prefs.getString("tray_order", null))
+        tray.items = TrayItems.shown(hidden, order).map { ControlTray.Item(it, trayActions.getValue(it)) }
+    }
     private var trayAnimator: ValueAnimator? = null
     private val trayTimeout = Runnable { closeTray() }
     private fun animateTray(target: Float) {
@@ -1332,6 +1374,7 @@ internal class MuseScreen(
     fun openNotes() = setPage(3)
     fun openTray() {
         if (!simple || page != 0 || pageDragging || pageSpringRunning) return
+        fillTray(tray); tray.invalidate()
         if (tray.parent == null) { addView(tray, indexOfChild(volume)); requestLayout() }
         tray.visibility = View.VISIBLE
         animateTray(1f)
@@ -1572,7 +1615,7 @@ internal class MuseScreen(
     }
 
     /** Marks a message so the conversation page can draw a bubble behind it. */
-    private class Bubble(val fill: Int, val snug: Boolean = false)
+    private class Bubble(val fill: Int, val indent: Int = 0, val full: Boolean = false, val snug: Boolean = false, val sides: Boolean = true) { var wide = 0f; var measured: android.text.Layout? = null }
     private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     val message = object : TextView(context) {
         override fun onDraw(canvas: Canvas) {
@@ -1584,10 +1627,20 @@ internal class MuseScreen(
                 for (bubble in words.getSpans(0, words.length, Bubble::class.java)) {
                     val first = lines.getLineForOffset(words.getSpanStart(bubble)); val last = lines.getLineForOffset(words.getSpanEnd(bubble))
                     bubblePaint.color = bubble.fill
-                    // The owner's words sit in a pill only as wide as they are; Muse's bubble spans the screen.
-                    var wide = width.toFloat()
-                    if (bubble.snug) { var most = 0f; for (line in first..last) most = maxOf(most, lines.getLineWidth(line)); wide = minOf(width.toFloat(), most + dp(52)) }
-                    canvas.drawRoundRect((width - wide) / 2f, paddingTop + lines.getLineTop(first) - pad, (width + wide) / 2f,
+                    // A bubble is as wide as its widest line: the owner's ends at the right edge, Muse's starts at the left.
+                    if (bubble.measured !== lines) {
+                        bubble.measured = lines; bubble.wide = 0f
+                        for (line in first..last) bubble.wide = maxOf(bubble.wide, lines.getLineMax(line))
+                    }
+                    var from = if (bubble.full) 0f else bubble.indent.toFloat()
+                    var to = if (bubble.full || bubble.indent > 0) width.toFloat() else minOf(width.toFloat(), bubble.wide + paddingLeft + paddingRight)
+                    if (!bubble.sides) {
+                        // Charm style: the owner's words sit in a centred pill only as wide as they are; Muse's bubble spans the screen.
+                        var wide = width.toFloat()
+                        if (bubble.snug) { var most = 0f; for (line in first..last) most = maxOf(most, lines.getLineWidth(line)); wide = minOf(width.toFloat(), most + dp(52)) }
+                        from = (width - wide) / 2f; to = (width + wide) / 2f
+                    }
+                    canvas.drawRoundRect(from, paddingTop + lines.getLineTop(first) - pad, to,
                         paddingTop + lines.getLineBottom(last) - lineSpacingExtra + pad, round, round, bubblePaint)
                 }
             }
@@ -1711,6 +1764,13 @@ internal class MuseScreen(
         defaultFocusHighlightEnabled = false
         addView(avatar)
         avatarVideo.onPlaying = { playing -> avatar.videoPlaying = playing }
+        avatarVideo.onBackdrop = { pale ->
+            if (pale != paleBackdrop) {
+                paleBackdrop = pale
+                context.getSharedPreferences("avatar_sync", Context.MODE_PRIVATE).edit().putBoolean("pale_backdrop", pale).apply()
+                shapeVideo()
+            }
+        }
         addView(avatarVideo)
         addView(scroll)
         addView(status)
@@ -1893,9 +1953,23 @@ internal class MuseScreen(
                     transcript.append(if (index < pictures.lastIndex || body.isNotBlank()) "\uFFFC\n" else "\uFFFC")
                     transcript.setSpan(android.text.style.ImageSpan(context, grid), at, at + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-                transcript.append(body.trimEnd())
+                val wordsAt = transcript.length
+                val said = body.trimEnd()
+                transcript.append(said)
+                // An empty line between paragraphs is drawn at under half its height, so one message reads as one bubble.
+                if (sides) for (gap in ChatLayout.paragraphGaps(said)) transcript.setSpan(RelativeSizeSpan(.45f), wordsAt + gap, wordsAt + gap + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 val own = color == muted
-                if (!bare) transcript.setSpan(Bubble(if (dark) MuseTheme.panel else if (own) ownFill else museFill, own), start, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                var indent = 0
+                if (sides && own && !dark) {
+                    // The owner's words keep to the right: measured first, then pushed over by what is left of the line.
+                    val avail = (message.width.takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - dp(16))) - message.paddingLeft - message.paddingRight
+                    val trial = android.text.StaticLayout.Builder.obtain(transcript, start, transcript.length, message.paint, ChatLayout.ownMost(avail))
+                        .setBreakStrategy(message.breakStrategy).setHyphenationFrequency(message.hyphenationFrequency).setIncludePad(false).build()
+                    var widest = dp(24).toFloat(); for (line in 0 until trial.lineCount) widest = maxOf(widest, trial.getLineWidth(line))
+                    indent = ChatLayout.ownIndent(avail, widest)
+                    if (indent > 0) transcript.setSpan(android.text.style.LeadingMarginSpan.Standard(indent), start, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                if (!bare) transcript.setSpan(Bubble(if (dark) MuseTheme.panel else if (own) ownFill else museFill, indent, full = dark, snug = own, sides = sides), start, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 transcript.setSpan(ForegroundColorSpan(if (dark) MuseTheme.ink else if (own) ownInk else museInk), start, transcript.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 return
             }
@@ -1919,7 +1993,9 @@ internal class MuseScreen(
                 // Result cards and browser entries are their own dark cards under the message, as on the Charm.
                 val words = turn.replies.filterKeys { !it.startsWith("card-") && !it.startsWith("browser-") }.values.joinToString("\n\n")
                 val before = transcript.length
-                if (!(active && indicator == Phase.LISTENING) && (words.isNotBlank() || active || turn.replies.isEmpty())) section("Muse", formatMuseAnswer(words.ifBlank { "…" }), orange)
+                if (!(active && indicator == Phase.LISTENING) && (words.isNotBlank() || active || turn.replies.isEmpty()))
+                    if (sides) ChatLayout.messages(turn.replies).ifEmpty { listOf("…") }.forEach { section("Muse", formatMuseAnswer(it), orange) }
+                    else section("Muse", formatMuseAnswer(words.ifBlank { "…" }), orange)
                 if (index == history.lastIndex && words.isNotBlank()) {
                     // Words that have only arrived are faint for a moment, then firm up.
                     val fresh = if (words.length > freshText.length && words.startsWith(freshText) && freshText.isNotEmpty()) words.length - freshText.length else 0
@@ -2056,6 +2132,8 @@ internal class MuseScreen(
     /** Show the synced still and the clip that fits the current state. */
     fun refreshAvatar() {
         readTheme()
+        // The sync may have just measured a new clip's backdrop.
+        context.getSharedPreferences("avatar_sync", Context.MODE_PRIVATE).getBoolean("pale_backdrop", paleBackdrop).let { if (it != paleBackdrop) { paleBackdrop = it; shapeVideo() } }
         avatar.setStill(AvatarSync.still(context))
         val idle = AvatarSync.clip(context, "idle")
         val busy = avatarPhase == Phase.THINKING || (working && avatarPhase != Phase.LISTENING && avatarPhase != Phase.SPEAKING)
@@ -2064,6 +2142,7 @@ internal class MuseScreen(
         val visible = clip != null && if (pageDragging || pageSpringRunning) pagePos < 0.999f else page < 1
         avatarVideo.visibility = if (clip == null) View.GONE else if (visible) View.VISIBLE else View.INVISIBLE
         avatarVideo.play(clip)
+        if (simple) avatarVideo.prepare(listOfNotNull(idle, AvatarSync.clip(context, "working"), AvatarSync.clip(context, "waking")))
     }
 
     fun setState(value: String) {
@@ -2265,21 +2344,37 @@ internal class MuseScreen(
         if (!simple) {
             val large = min(w * .88f, h * .68f)
             val idleTop = (h - large) / 2 - h * .025f
-            return intArrayOf((large + (small - large) * compactValue).toInt(), (idleTop + (activeTop - idleTop) * compactValue).toInt())
+            val size = (large + (small - large) * compactValue).toInt()
+            return intArrayOf(size, (idleTop + (activeTop - idleTop) * compactValue).toInt(), (w.toInt() - size) / 2)
         }
         // Standby: the square clip fills the screen's height, top to bottom; its empty sides run off the edges.
         // The working clip is a wide scene (Muse at a laptop), so it is shown whole instead of cropped at the sides.
-        val full = if (working) min(w, h) else maxOf(w, h)
+        // Settings, Display, Avatar size: 100 fills the height (the sides run off), 0 fits the width (the whole clip shows).
+        val zoom = context.getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getInt("avatar_zoom", 100).coerceIn(0, 100) / 100f
+        val full = if (working) min(w, h) else min(w, h) + (maxOf(w, h) - min(w, h)) * zoom
         val fullTop = (h - full) / 2
         val down = min(w, h) * .80f                // moved down under the text
         val downTop = h - down - dp(2)
         val base = full + (down - full) * pushValue
         val baseTop = fullTop + (downTop - fullTop) * pushValue
-        // The conversation, as on the Charm: bubbles above, the Muse small at the bottom centre.
-        val chatTop = h - small - dp(6)
-        return intArrayOf((base + (small - base) * compactValue).toInt(), (baseTop + (chatTop - baseTop) * compactValue).toInt())
+        if (!sides) {
+            // Charm style: bubbles above, the Muse small at the bottom centre.
+            val chatTop = h - small - dp(6)
+            val size = (base + (small - base) * compactValue).toInt()
+            return intArrayOf(size, (baseTop + (chatTop - baseTop) * compactValue).toInt(), (w.toInt() - size) / 2)
+        }
+        // Sides style: the Muse small in the top right corner, over the bubbles.
+        val chat = ChatLayout.avatar(w.toInt(), dp(16))
+        val side = base + (chat.side - base) * compactValue
+        return intArrayOf(side.toInt(), (baseTop + (chat.top - baseTop) * compactValue).toInt(), ((w - side) / 2 + (chat.left - (w - side) / 2) * compactValue).toInt())
     }
-    private val videoFill get() = if (simple) 1f else AVATAR_VIDEO_FILL
+    /** Side of the clip's square. A cutout has to fit the screen's width to read as a shape, so it is held inside it. */
+    private fun videoSide(size: Int, screenWidth: Int): Int = when {
+        !simple -> (size * AVATAR_VIDEO_FILL).toInt()
+        // The circle keeps its size on screen; a tighter cut makes the clip behind it larger.
+        paleBackdrop -> (min(size * 1f, screenWidth * .94f) / (1f - cut)).toInt()
+        else -> size
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
@@ -2288,7 +2383,7 @@ internal class MuseScreen(
         val size = avatarBox(w.toFloat(), h.toFloat())[0]
         fun exact(value: Int) = MeasureSpec.makeMeasureSpec(value, MeasureSpec.EXACTLY)
         avatar.measure(exact(size), exact(size))
-        avatarVideo.measure(exact((size * videoFill).toInt()), exact((size * videoFill).toInt()))
+        avatarVideo.measure(exact(videoSide(size, w)), exact(videoSide(size, w)))
         val contentTop = conversationTop(w.toFloat(), h.toFloat())
         scroll.measure(exact(w), exact(h - contentTop - dp(8)))
         status.measure(exact(w - dp(52)), exact(dp(24)))
@@ -2315,10 +2410,16 @@ internal class MuseScreen(
         val size = box[0]
         val avatarTop = box[1]
         avatar.compact = compact
-        avatar.layout((width - size) / 2, avatarTop, (width + size) / 2, avatarTop + size)
-        val video = (size * videoFill).toInt()
+        // In its corner over the conversation the Muse is a circle, so no dark square covers the words.
+        val small = simple && compact > .5f
+        (small && sides).let { if (it != inCorner) { inCorner = it; shapeVideo(); avatar.clipToOutline = it; avatarVideo.invalidateOutline() } }
+        avatar.isClickable = !small // over the conversation, touches go to the words
+        val avatarLeft = box[2]
+        avatar.layout(avatarLeft, avatarTop, avatarLeft + size, avatarTop + size)
+        val video = videoSide(size, width)
         val videoTop = avatarTop + (size - video) / 2
-        avatarVideo.layout((width - video) / 2, videoTop, (width + video) / 2, videoTop + video)
+        val videoLeft = avatarLeft + (size - video) / 2
+        avatarVideo.layout(videoLeft, videoTop, videoLeft + video, videoTop + video)
         val contentTop = conversationTop(w, h)
         if (simple && !readerOpen) status.layout(dp(26), height - dp(34), width - dp(26), height - dp(12))
         else status.layout(dp(26), contentTop - dp(24), width - dp(26), contentTop)
@@ -2336,7 +2437,8 @@ internal class MuseScreen(
         optionsBox.layout(0, height - optionsBox.measuredHeight, width, height)
         scroll.layout(0, contentTop, width, height - dp(8))
         hint.layout(dp(10), height - dp(53), width - dp(10), height - dp(17))
-        clearHistory.layout(width - dp(62), dp(14), width - dp(14), dp(62))
+        if (sides) clearHistory.layout(dp(14), dp(14), dp(62), dp(62)) // top left: the Muse has the right corner
+        else clearHistory.layout(width - dp(62), dp(14), width - dp(14), dp(62))
         latest.layout((width - dp(48)) / 2, height - dp(68), (width + dp(48)) / 2, height - dp(20))
         volume.layout(0, 0, width, height)
         if (pageDragging || pageSpringRunning) {
@@ -2402,7 +2504,8 @@ internal class MuseScreen(
         dotPaint.color = MuseTheme.ink
         val bars = 6; val gap = (w - dp(26)) / (bars - 1)
         for (index in 0 until bars) {
-            val level = (.35 + .65 * kotlin.math.abs(sin(clock * 7 + index * 1.1))).toFloat()
+            val wave = kotlin.math.abs(sin(clock * 7 + index * 1.1)).toFloat()
+            val level = voiceLevels?.invoke()?.getOrNull(0)?.let { (.16f + it * (.5f + .5f * wave)).coerceAtMost(1f) } ?: (.35f + .65f * wave)
             val bar = dp(22) * level; val x = right - w + dp(13) + index * gap
             canvas.drawRoundRect(x - dp(2), top + h / 2 - bar / 2, x + dp(2), top + h / 2 + bar / 2, dp(2).toFloat(), dp(2).toFloat(), dotPaint)
         }
@@ -2724,7 +2827,7 @@ internal class MuseScreen(
                 val groupWidth = spacing * 2 + barWidth
                 val left = min(width * .79f, width - groupWidth - dp(3))
                 repeat(3) { index ->
-                    val bar = dp(10) + (dp(16) * ((sin(clock * 7 + index * 1.8) + 1) / 2)).toFloat()
+                    val bar = voiceLevels?.invoke()?.getOrNull(1)?.let { dp(6) + dp(22) * it } ?: (dp(10) + (dp(16) * ((sin(clock * 7 + index * 1.8) + 1) / 2)).toFloat())
                     val x = left + index * spacing
                     canvas.drawRoundRect(x, height / 2f - bar / 2, x + barWidth, height / 2f + bar / 2,
                         barWidth / 2, barWidth / 2, paint)

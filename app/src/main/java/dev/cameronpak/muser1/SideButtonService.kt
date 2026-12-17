@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 
@@ -21,12 +23,13 @@ class SideButtonService : AccessibilityService() {
     private val volumeKeys = mutableMapOf<Int, Long>()
     private val power by lazy { getSystemService(PowerManager::class.java) }
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
+    private val vibrator by lazy { getSystemService(Vibrator::class.java) }
     private var acceptAfter = 0L
     private var pressedActivity: MainActivity? = null
     private var pressedAt: Long = 0
     private var recordingActivity: MainActivity? = null
     private val locked get() = keyguard.isKeyguardLocked || keyguard.isDeviceLocked
-    private fun doubleTapAction() = getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getString("side_button_double_tap", "none") ?: "none"
+    private fun doubleTapAction() = getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getString("side_button_double_tap", "call") ?: "call"
     private val doubleTapEnabled get() = doubleTapAction() != "none" && power.isInteractive && !locked
     private val commitLock = Runnable {
         if (multiPress.onTimeout(SystemClock.uptimeMillis())) executeLockTap()
@@ -119,20 +122,24 @@ class SideButtonService : AccessibilityService() {
                 handler.removeCallbacks(commitLock)
                 MainActivity.foreground?.stopReplySpeech()
             }
-            SideButtonGesture.Action.LOCK -> when (multiPress.onAction(action, atTime, doubleTapEnabled)) {
+            SideButtonGesture.Action.LOCK -> {
+                // During a call one press hangs up.
+                if (MainActivity.foreground?.sideButtonEndsCall() == true) return
+                when (multiPress.onAction(action, atTime, doubleTapEnabled)) {
                 SideButtonMultiPress.Outcome.RUN_NOW -> executeLockTap()
                 SideButtonMultiPress.Outcome.DELAY_LOCK -> {
                     handler.removeCallbacks(commitLock)
                     handler.postAtTime(commitLock, atTime + SideButtonMultiPress.DOUBLE_TAP_MS)
                 }
                 SideButtonMultiPress.Outcome.DOUBLE_TAP -> executeDoubleTap()
-                SideButtonMultiPress.Outcome.IGNORE -> Unit
+                    SideButtonMultiPress.Outcome.IGNORE -> Unit
+                }
             }
             SideButtonGesture.Action.HOLD -> {
                 multiPress.onAction(action, atTime, doubleTapEnabled)
                 val activity = pressedActivity
                 if (activity != null && MainActivity.foreground === activity) {
-                    if (activity.beginSideButtonRecording(pressedAt)) recordingActivity = activity
+                    if (activity.beginSideButtonRecording(pressedAt)) { recordingActivity = activity; buzzOnRecordStart() }
                 } else {
                     // Returning Home never opens the microphone on this same press.
                     startActivity(Intent(this, MainActivity::class.java).apply {
@@ -154,6 +161,8 @@ class SideButtonService : AccessibilityService() {
     }
 
     private fun executeLockTap() {
+        // During a call one press hangs up.
+        if (MainActivity.foreground?.sideButtonEndsCall() == true) return
         // Settings can give the tap another job: rest/lock, back outside the app, camera.
         when (getSharedPreferences("gadget_ui", Context.MODE_PRIVATE).getString("side_button_tap", "lock")) {
             "camera" -> if (power.isInteractive && !locked) {
@@ -179,6 +188,7 @@ class SideButtonService : AccessibilityService() {
     private fun executeDoubleTap() {
         if (!power.isInteractive || locked) return
         when (doubleTapAction()) {
+            "call" -> MainActivity.foreground?.sideButtonCall()
             "camera" -> {
                 MainActivity.cameraFromService = true
                 startActivity(Intent(this, CameraActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -187,6 +197,13 @@ class SideButtonService : AccessibilityService() {
             "notes" -> openHomeWithShortcut("notes")
             "tray" -> openHomeWithShortcut("tray")
         }
+    }
+
+    /** One short buzz when a hold starts recording, so the start registers in the hand, not only on screen. */
+    private fun buzzOnRecordStart() {
+        if (!getSharedPreferences("gadget_ui", MODE_PRIVATE).getBoolean("buzz_on_hold", false)) return
+        val v = vibrator ?: return
+        if (v.hasVibrator()) v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 100L, 100L, 100L), -1))
     }
 
     private fun openHomeWithShortcut(shortcut: String) {

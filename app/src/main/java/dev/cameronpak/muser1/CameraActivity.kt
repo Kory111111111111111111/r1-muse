@@ -118,7 +118,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         save = button(t("사진 저장", "写真を保存", "Save photo")) { savePhoto() }
         ask = button(t("Muse에 질문", "Museに質問", "Ask Muse"), primary = true) {
             val language=InputLanguage.entries.firstOrNull {it.name==intent.getStringExtra("hunt_language") && it!=InputLanguage.AUTO}
-                ?: when(UiText.language(this)){DisplayLanguage.JA->InputLanguage.JAPANESE;DisplayLanguage.EN->InputLanguage.ENGLISH;else->InputLanguage.KOREAN}
+                ?: when(UiText.language(this)){DisplayLanguage.JA->InputLanguage.JAPANESE;DisplayLanguage.EN->InputLanguage.ENGLISH;DisplayLanguage.IT->InputLanguage.ITALIAN;else->InputLanguage.KOREAN}
             askMuse(intent.getStringExtra("hunt_prompt"),language)
         }
         bottom.addView(ask, LinearLayout.LayoutParams(0, dp(48), 1f))
@@ -146,7 +146,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
         wheelHandler.removeCallbacks(applyFacing); pendingFacing = null
         captureDown = -1; releaseCamera(); super.onPause()
     }
-    override fun onDestroy() { jpeg = null; photo.setImageDrawable(null); super.onDestroy() }
+    override fun onDestroy() { if (museCapture) MuseCapture.finish(null); jpeg = null; photo.setImageDrawable(null); super.onDestroy() }
     override fun surfaceCreated(holder: SurfaceHolder) { surfaceReady = true; openCamera() }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
     override fun surfaceDestroyed(holder: SurfaceHolder) { surfaceReady = false; releaseCamera() }
@@ -197,7 +197,13 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
             switchCamera.text = if (front) t("후면 ↻", "背面 ↻", "Back ↻") else t("전면 ↻", "前面 ↻", "Front ↻")
             switchCamera.contentDescription = if (front) t("후면 카메라로 전환", "背面カメラに切替", "Switch to back camera") else t("전면 카메라로 전환", "前面カメラに切替", "Switch to front camera")
             setNotice(null)
+            if (museCapture) {
+                // Muse asked for this photo: say so, give the camera a moment to settle, then take it.
+                setNotice(UiText.translate(this, "Muse is taking a photo")); capture.isEnabled = false; switchCamera.isEnabled = false
+                surface.postDelayed({ shoot() }, 1500)
+            }
         } catch (_: Exception) {
+            if (museCapture) { MuseCapture.finish(null); finish(); return }
             opened?.release(); camera = null; capture.isEnabled = false
             switchCamera.text = t("다른 카메라 ↻", "別のカメラ ↻", "Switch ↻")
             setNotice(t("카메라를 열 수 없습니다.", "カメラを開けません。", "Camera unavailable."))
@@ -213,6 +219,11 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
             active.takePicture(null, null, Camera.PictureCallback { data, _ ->
                 if (!resumed) return@PictureCallback
                 busy = false
+                if (museCapture) {
+                    releaseCamera()
+                    Thread { val small = data?.takeIf { it.size <= 12_000_000 }?.let { shrink(it, 120_000) }; MuseCapture.finish(small); runOnUiThread { finish() } }.start()
+                    return@PictureCallback
+                }
                 if (data == null || data.size > 12_000_000) { setNotice(t("촬영 실패", "撮影失敗", "Capture failed")); releaseCamera(); openCamera(); return@PictureCallback }
                 jpeg = data; releaseCamera()
                 val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = 2 })
@@ -231,11 +242,32 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
                 }
                 setNotice(null)
             })
-        } catch (_: Exception) { releaseCamera(); openCamera(); setNotice(t("촬영 실패", "撮影失敗", "Capture failed")) }
+        } catch (_: Exception) {
+            if (museCapture) { MuseCapture.finish(null); finish(); return }
+            releaseCamera(); openCamera(); setNotice(t("촬영 실패", "撮影失敗", "Capture failed"))
+        }
     }
+    private val museCapture get() = intent.getBooleanExtra("muse_capture", false)
+    /** The photo upright, at most 1024 pixels on its long side, as a JPEG no larger than `limit` bytes; null if it cannot be made. */
+    private fun shrink(data: ByteArray, limit: Int): ByteArray? = runCatching {
+        val decoded = checkNotNull(BitmapFactory.decodeByteArray(data, 0, data.size))
+        val exif = android.media.ExifInterface(java.io.ByteArrayInputStream(data))
+        val rotation = when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) { 6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f }
+        val scale = minOf(1f, 1024f / maxOf(decoded.width, decoded.height))
+        val bitmap = android.graphics.Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, android.graphics.Matrix().apply { postScale(scale, scale); postRotate(rotation) }, true)
+        val out = java.io.ByteArrayOutputStream()
+        for (quality in intArrayOf(75, 60, 45, 30, 20)) {
+            out.reset(); check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out))
+            if (out.size() <= limit) break
+        }
+        if (bitmap !== decoded) bitmap.recycle()
+        decoded.recycle()
+        check(out.size() <= limit)
+        out.toByteArray()
+    }.getOrNull()
     private fun choosePhotoLanguage() {
         if (busy || jpeg == null) return
-        val languages = arrayOf(InputLanguage.KOREAN, InputLanguage.JAPANESE, InputLanguage.ENGLISH)
+        val languages = InputLanguage.spoken
         MuseAlertDialogBuilder(this).setTitle(t("번역할 언어", "翻訳先の言語", "Translate into"))
             .setItems(languages.map { it.label }.toTypedArray()) { _, index ->
                 askMuse(PhotoPrompts.translate(languages[index]), languages[index])
@@ -243,7 +275,7 @@ class CameraActivity : MuseActivity(), SurfaceHolder.Callback {
     }
 
     private fun askMuse(preset: String? = null, replyLanguage: InputLanguage = when (UiText.language(this)) {
-        DisplayLanguage.KO -> InputLanguage.KOREAN; DisplayLanguage.JA -> InputLanguage.JAPANESE; DisplayLanguage.EN -> InputLanguage.ENGLISH }) {
+        DisplayLanguage.KO -> InputLanguage.KOREAN; DisplayLanguage.JA -> InputLanguage.JAPANESE; DisplayLanguage.EN -> InputLanguage.ENGLISH; DisplayLanguage.IT -> InputLanguage.ITALIAN }) {
         val data = jpeg ?: return
         if (busy) return
         // In simple mode one tap sends the photo at once. Anything more is asked by voice.

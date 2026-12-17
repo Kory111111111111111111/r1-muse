@@ -14,4 +14,6 @@ class DeviceIdentity(val mac: String) {
     val nodeId = "homelink-$suffix"
     val deviceId = "hatch-link:$mac"
     val bleName = "MuseGadget${suffix.uppercase()}"
+    /** The name a Bluetooth gadget advertises: the protocol's prefix, a hyphen, then the last three address bytes. */
+    val gadgetName = "MuseGadget-${suffix.uppercase()}"
 }

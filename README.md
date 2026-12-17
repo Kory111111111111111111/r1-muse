@@ -49,6 +49,16 @@ The agent follows [AGENTS.md](AGENTS.md). It asks before any step that erases da
 | rabbitOS | [Install Android](docs/install-android.md), then [Setup](docs/setup.md) |
 | Android | [Setup](docs/setup.md) |
 
+## Features added from upstream
+
+- **Spaces**: small web apps Muse builds open full screen from a card or the tray list.
+- **Live calls**: double press the side button in simple mode for a spoken call; video uses Meta's media server.
+- **Phone link** (experimental): reach Muse through the Muse phone app over Bluetooth when the R1 has no network. See [Setup](docs/setup.md#phone-link) and [Persistent Public BLE Address](docs/ble-public-address.md).
+- **Device commands**: `display.draw_url`, `display.show_animation`, `device.health` and `camera.capture` (the camera opens on screen, never while locked).
+- **Settings**: paged settings with search, tray button choice, conversation style (Charm or Sides), avatar shape, sound modes, follow-up window, buzz on hold, ignored-card counter and update check.
+- **Install guides**: [CipherOS](docs/install-cipheros.md) and [Unlock on Linux](docs/install-android-linux.md), plus older [LineageOS](docs/install-android.md).
+- Full list in [CHANGELOG.md](CHANGELOG.md).
+
 ## Status
 
 Tested on one R1 with one Muse account. Report problems as issues. See [Known Limitations](docs/setup.md#known-limitations).

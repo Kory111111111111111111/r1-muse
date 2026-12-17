@@ -1,0 +1,6 @@
+id=r1-ble-public-addr
+name=R1 Stable Public BLE Address
+version=v1.0
+versionCode=1
+author=r1-muse
+description=Disables BLE RPA privacy (bluetooth.core.gap.le.privacy.enabled=false) so Muse iOS reconnects reliably without an OS bond.

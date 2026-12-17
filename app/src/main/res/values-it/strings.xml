@@ -1,0 +1,4 @@
+<resources>
+    <string name="side_button_label">Controlli del tasto laterale</string>
+    <string name="side_button_description">Tocca il tasto laterale di r1 per bloccare Android. Tienilo premuto per parlare con Muse dopo lo sblocco con PIN. Se lo tieni premuto in un\'altra app, torna a Muse senza registrare. Questo servizio filtra il tasto laterale, lascia invariati gli altri tasti e non legge il contenuto dello schermo.</string>
+</resources>

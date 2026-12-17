@@ -3,28 +3,33 @@ package dev.cameronpak.muser1
 import android.content.Context
 
 internal enum class DisplayLanguage(val flag: String, val label: String) {
-    KO("🇰🇷", "한국어"), JA("🇯🇵", "日本語"), EN("🇺🇸", "English")
+    KO("🇰🇷", "한국어"), JA("🇯🇵", "日本語"), EN("🇺🇸", "English"), IT("🇮🇹", "Italiano")
 }
 
 internal object UiText {
-    fun language(context: Context) = DisplayLanguage.entries.firstOrNull {
-        it.name == context.getSharedPreferences("display_language", Context.MODE_PRIVATE).getString("language", "EN")
-    } ?: DisplayLanguage.EN
+    /** The owner's choice; until there is one, Italian on a device set to Italian and English on any other. */
+    fun language(context: Context): DisplayLanguage {
+        val chosen = context.getSharedPreferences("display_language", Context.MODE_PRIVATE).getString("language", null)
+        return DisplayLanguage.entries.firstOrNull { it.name == chosen }
+            ?: if (java.util.Locale.getDefault().language == "it") DisplayLanguage.IT else DisplayLanguage.EN
+    }
     fun set(context: Context, language: DisplayLanguage) {
         context.getSharedPreferences("display_language", Context.MODE_PRIVATE).edit().putString("language", language.name).apply()
     }
     fun text(context: Context, ko: String, ja: String, en: String) = when (language(context)) {
         DisplayLanguage.KO -> ko; DisplayLanguage.JA -> ja; DisplayLanguage.EN -> en
+        DisplayLanguage.IT -> ItalianText.of(en)
     }
     fun translate(context: Context, value: String): String = translate(language(context), value)
     fun translate(language: DisplayLanguage, value: String): String {
-        val row = rows.firstOrNull { value in it } ?: return value
-        return row[language.ordinal]
+        val row = rows.firstOrNull { value in it }
+        if (language == DisplayLanguage.IT) return ItalianText.of(row?.get(DisplayLanguage.EN.ordinal) ?: value)
+        return row?.get(language.ordinal) ?: value
     }
-    private val rows = listOf(
+    internal val rows = listOf(
         listOf("대화", "会話", "Chat"), listOf("통역", "通訳", "Translate"),
         listOf("자동", "自動", "Auto"), listOf("한국어", "韓国語", "Korean"),
-        listOf("일본어", "日本語", "Japanese"), listOf("영어", "英語", "English"),
+        listOf("일본어", "日本語", "Japanese"), listOf("영어", "英語", "English"), listOf("이탈리아어", "イタリア語", "Italian"),
         listOf("표시 언어", "表示言語", "Display language"),
         listOf("입력 언어", "入力言語", "Input language"), listOf("번역 언어", "翻訳言語", "Target language"),
         listOf("말하는 언어", "話す言語", "Spoken language"), listOf("번역할 언어", "翻訳先の言語", "Translate into"),
@@ -41,7 +46,7 @@ internal object UiText {
         listOf("사이드 버튼 설정", "サイドボタン設定", "Side button settings"), listOf("Muse로 돌아가기", "Museに戻る", "Back to Muse"),
         listOf("화면 기록 지우기", "画面の履歴を消去", "Clear display history"),
         listOf("화면 기록을 지울까요?", "画面の履歴を消去しますか？", "Clear display history?"),
-        listOf("이 기기의 화면 기록만 지웁니다. Muse 계정의 대화는 유지됩니다.", "この端末の画面履歴だけを消去します。Museアカウントの会話は残ります。", "Clears history on this R1 only. Your Muse account keeps it."),
+        listOf("이 기기의 화면 기록만 지웁니다. Meta Muse의 대화와 기억은 유지됩니다.", "この端末の画面履歴だけを消去します。Meta Museの会話と記憶は残ります。", "This clears only this r1's display history. Your conversation remains in Meta Muse, and Muse still remembers earlier turns."),
         listOf("취소", "キャンセル", "Cancel"), listOf("지우기", "消去", "Clear"),
         listOf("최신 메시지로 이동", "最新のメッセージへ", "Scroll to latest message"),
         listOf("연결 중", "接続中", "CONNECTING"), listOf("연결 끊김", "接続なし", "DISCONNECTED"),

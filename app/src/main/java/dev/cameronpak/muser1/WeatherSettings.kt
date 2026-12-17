@@ -64,7 +64,7 @@ internal object WeatherSettings {
         val text = query.trim()
         if (text.length < 2) return null
         val language = when (UiText.language(context)) {
-            DisplayLanguage.KO -> "ko"; DisplayLanguage.JA -> "ja"; DisplayLanguage.EN -> "en"
+            DisplayLanguage.KO -> "ko"; DisplayLanguage.JA -> "ja"; DisplayLanguage.EN -> "en"; DisplayLanguage.IT -> "it"
         }
         val url = "https://geocoding-api.open-meteo.com/v1/search?name=" +
             URLEncoder.encode(text, "UTF-8") + "&count=1&language=" + language + "&format=json"
