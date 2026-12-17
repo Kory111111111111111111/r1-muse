@@ -2410,7 +2410,7 @@ build has no registered sensors or actuators.
         val prefs = getSharedPreferences("spaces", MODE_PRIVATE)
         val before = knownSpaces()
         val hidden = prefs.getStringSet("hidden", emptySet()).orEmpty()
-        // Recent chat and the full library refresh preserve removals. A named search or explicit open can add a Space back.
+        // Recent chat preserves removals. A search or explicit open can add a Space back.
         val merged = SpaceList.merge(before, hidden, found, front, restoreHidden)
         if (!merged.changed) return false
         prefs.edit().apply {
@@ -2464,7 +2464,7 @@ build has no registered sensors or actuators.
             try {
                 val found = withTimeoutOrNull(60_000) { lookup.results.await() }
                 if (spaceLookup !== lookup || connection !== link || found == null) return@launch
-                rememberSpaces(found, front = true, restoreHidden = query.isNotBlank())
+                rememberSpaces(found, front = true, restoreHidden = true)
                 if (found.isEmpty()) status = "No matching Spaces" else status = null
             } finally {
                 if (spaceLookup === lookup) {

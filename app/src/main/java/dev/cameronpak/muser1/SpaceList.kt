@@ -23,7 +23,7 @@ internal object SpaceList {
 
     class Merge(val list: List<Pair<String, String>>, val hidden: Set<String>, val changed: Boolean)
 
-    /** Adds [found] without duplicates. [restoreHidden] lets a named search or explicit open bring removed Spaces back. */
+    /** Adds [found] without duplicates. [restoreHidden] lets a search or explicit open bring removed Spaces back. */
     fun merge(
         before: List<Pair<String, String>>,
         hidden: Set<String>,
