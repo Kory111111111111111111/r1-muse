@@ -1985,8 +1985,14 @@ ${SpaceLookup.authoringGuide}
 
 ${if (appsEnabled) gadgetAppGuide else ""}
 Alarms and timers: this device has its own. Use clock.set_timer and clock.set_alarm; they ring on
-the device even with its screen off. Cards: display.show_weather, display.show_score,
-display.show_card and display.show_briefing work while an app is not running.
+the device even with its screen off.
+
+Cards: this device shows full-screen cards the way a Muse Charm does. When the owner asks about the
+weather, call display.show_weather as well as answering in words. When they ask for a game's score
+or result, call display.show_score. For a short briefing or reminder worth a glance (tonight's
+plan, a heads-up), call display.show_card. display.show_briefing fills the Today's Briefing page.
+Keep the spoken answer short when a card carries the facts. These cards work while an app is not
+running.
 """.trim()
 
     private val gadgetAppGuide = """
